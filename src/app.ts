@@ -61,6 +61,8 @@ let metaPag: FeedPagamenti | null = null;
 let metaHobex: FeedHobex | null = null;
 let metaImp: FeedImpostazioni | null = null;
 const periodoScelto = { da: "", a: "" };
+/** Passi della pagina Carica file che l'utente ha scelto di saltare (5 = banca, 6 = Hogast). */
+const saltati = new Set<number>();
 const incassiAttivi = (): Incasso[] => incassi.filter((i) => (!periodoScelto.da || i.giorno >= periodoScelto.da) && (!periodoScelto.a || i.giorno <= periodoScelto.a));
 
 // ---------- utilità DOM ----------
@@ -90,7 +92,7 @@ function vai(hash: string): void {
 
 function mostraPagina(): void {
   const h = location.hash.slice(1);
-  const pagina = PAGINE.includes(h) ? h : incassi.length ? "controllo" : "carica";
+  const pagina = PAGINE.includes(h) ? h : risultato ? "controllo" : "carica";
   document.querySelectorAll<HTMLElement>("main > section.pagina").forEach((s) => { s.hidden = s.id !== `p-${pagina}`; });
   document.querySelectorAll<HTMLAnchorElement>("nav a[href^='#']").forEach((a) => a.classList.toggle("attivo", a.getAttribute("href") === `#${pagina}`));
   $("main").scrollTop = 0;
@@ -207,6 +209,7 @@ async function caricaFile(lista: FileList | File[], fonteScelta: Fonte): Promise
       avviso(`${f.name}: ${(e as Error).message}`, "err");
     }
   }
+  if (!datiDiProva) pagamenti = null; // file cambiati: il controllo va riavviato (passo 8)
   disegnaFile();
   ricalcola();
 }
@@ -226,6 +229,7 @@ function rimuoviFile(nome: string): void {
   incassi = incassi.filter((x) => x.file !== nome);
   riepiloghi = riepiloghi.filter((x) => x.file !== nome);
   delete assegnazioni[nome];
+  if (!datiDiProva) pagamenti = null;
   disegnaFile();
   ricalcola();
 }
@@ -299,6 +303,105 @@ function aggiornaPeriodo(): void {
   $("#periodo").textContent = p ? `Slope dal ${fmtG(p.da)} al ${fmtG(p.a)}` : "Carica i file degli incassi";
   ($("#btnSlope") as HTMLButtonElement).disabled = !p;
   $("#btnSlope").textContent = pagamenti && !datiDiProva ? "Rileggi Slope" : "Leggi Slope e confronta";
+  disegnaPassi();
+}
+
+function impostaPeriodo(da: string, a: string): void {
+  if (da && a && da > a) [da, a] = [a, da];
+  periodoScelto.da = da; periodoScelto.a = a;
+  ($("#pDa") as HTMLInputElement).value = da; ($("#pA") as HTMLInputElement).value = a;
+  if (!datiDiProva) pagamenti = null; // periodo cambiato: il controllo va riavviato (passo 8)
+  ricalcola();
+}
+
+type EsitoPasso = { stato: "ok" | "todo" | "warn" | "skip" | "opt"; etichetta: string; testo: string };
+
+function disegnaPassi(): void {
+  if (!document.getElementById("passo-1")) return;
+  const att = incassiAttivi();
+  const per = periodoScelto.da && periodoScelto.a ? { da: periodoScelto.da, a: periodoScelto.a } : incassi.length ? periodo(incassi) : null;
+  const giorni = (x: { da: string; a: string }) => Math.round((Date.parse(x.a) - Date.parse(x.da)) / 86400000) + 1;
+  const e: Record<number, EsitoPasso> = {};
+
+  // 1. Dati
+  if (modo === "claude") e[1] = mcp ? { stato: "ok", etichetta: "OK", testo: "La Scatola è collegata: i pagamenti Slope si leggono in diretta." } : { stato: "warn", etichetta: "Da sistemare", testo: "Il connettore La Scatola non è disponibile in questa vista." };
+  else if (!metaPag && !metaHobex && !metaImp) e[1] = { stato: "opt", etichetta: "Nessun dato automatico", testo: "Nel repository non ci sono ancora dati pubblicati: carica i file a mano ai passi 3–6." };
+  else e[1] = password ? { stato: "ok", etichetta: "OK", testo: "Dati sbloccati su questo computer." } : { stato: "todo", etichetta: "Da fare", testo: "Scrivi la password dei dati per aprire i pagamenti Slope e i file Hobex." };
+  $("#t-passo-1").textContent = modo === "claude" ? "Collegamento a La Scatola" : "Sblocca i dati";
+
+  // 2. Periodo
+  e[2] = periodoScelto.da && periodoScelto.a
+    ? { stato: "ok", etichetta: "OK", testo: `Dal ${fmtG(periodoScelto.da)} al ${fmtG(periodoScelto.a)} · ${giorni(periodoScelto)} giorni.` }
+    : per ? { stato: "ok", etichetta: "OK", testo: `Tutto il periodo dei file caricati: dal ${fmtG(per.da)} al ${fmtG(per.a)}.` }
+    : { stato: "todo", etichetta: "Da fare", testo: "Scegli le date oppure premi «Ieri» o «Ultimi 7 giorni»." };
+
+  // 3. Hobex
+  const hob = att.filter((i) => i.fonte === "HOBEX");
+  const conAccr = hob.filter((i) => i.accredito).length;
+  e[3] = hob.length
+    ? { stato: "ok", etichetta: "OK", testo: `${hob.length} transazioni POS nel periodo${conAccr ? `, ${conAccr} con accredito Hobex` : ". Manca il file Settlement: lordo, commissioni e netto non si possono controllare"}.` }
+    : incassi.some((i) => i.fonte === "HOBEX") ? { stato: "warn", etichetta: "Fuori periodo", testo: "I file Hobex caricati non hanno transazioni nel periodo scelto: controlla le date al passo 2." }
+    : { stato: "todo", etichetta: "Da fare", testo: modo === "github" ? "Nessun file Hobex: si caricano da soli quando l'automazione SFTP è attiva, altrimenti caricali qui." : "Carica i file CSV di Hobex." };
+
+  // 4. Terminali
+  const tidPeriodo = [...new Set(hob.map((i) => i.tid).filter((t): t is string => !!t))];
+  const mancanti = tidPeriodo.filter((t) => !terminale(imp, t));
+  e[4] = !hob.length ? { stato: "opt", etichetta: "Non serve", testo: "Serve solo quando ci sono incassi POS." }
+    : mancanti.length ? { stato: "warn", etichetta: "Da sistemare", testo: `${mancanti.length === 1 ? "Un terminale non è registrato" : `${mancanti.length} terminali non sono registrati`}: senza struttura il confronto non è preciso.` }
+    : { stato: "ok", etichetta: "OK", testo: `${tidPeriodo.length === 1 ? "Il terminale è registrato" : `Tutti i ${tidPeriodo.length} terminali sono registrati`} e assegnati a una struttura.` };
+
+  // 5. Banca
+  const fileBanca = incassi.filter((i) => i.fonte === "BANCA");
+  const banca = att.filter((i) => i.fonte === "BANCA");
+  const fineBanca = fileBanca.map((i) => i.giorno).sort().at(-1) ?? "";
+  if (saltati.has(5)) e[5] = { stato: "skip", etichetta: "Saltato", testo: "I bonifici non vengono controllati in questo giro. Premi di nuovo il pulsante per annullare." };
+  else if (!fileBanca.length) e[5] = { stato: "todo", etichetta: "Da fare", testo: "Carica l'estratto conto del periodo, oppure salta questo passo." };
+  else if (per && fineBanca < spostaGiorno(per.a, -2)) e[5] = { stato: "warn", etichetta: "Incompleto", testo: `L'estratto conto arriva solo al ${fmtG(fineBanca)}: carica quello più recente, altrimenti i bonifici successivi risultano mancanti.` };
+  else e[5] = { stato: "ok", etichetta: "OK", testo: `${banca.length} accrediti nel periodo, estratto conto fino al ${fmtG(fineBanca)}.` };
+
+  // 6. Hogast
+  const hog = att.filter((i) => i.fonte === "HOGAST");
+  e[6] = saltati.has(6) ? { stato: "skip", etichetta: "Saltato", testo: "Hogast non viene controllato in questo giro." }
+    : hog.length ? { stato: "ok", etichetta: "OK", testo: `${hog.length} pagamenti Hogast nel periodo.` }
+    : incassi.some((i) => i.fonte === "HOGAST") ? { stato: "warn", etichetta: "Fuori periodo", testo: "Il file Hogast non ha pagamenti nel periodo scelto." }
+    : { stato: "opt", etichetta: "Facoltativo", testo: "Carica il file Hogast se nel periodo ci sono pagamenti con link, altrimenti salta." };
+
+  // 7. Slope
+  if (modo === "claude") e[7] = pagamenti && !datiDiProva ? { stato: "ok", etichetta: "OK", testo: `${pagamenti.length} pagamenti Slope letti alle ${aggiornamentoSlope}.` } : { stato: "opt", etichetta: "All'avvio", testo: "Vengono letti in diretta da La Scatola quando premi «Avvia il controllo»." };
+  else if (!metaPag) e[7] = { stato: "warn", etichetta: "Mancano", testo: "I pagamenti Slope non sono ancora pubblicati nel repository: avvisa chi gestisce la piattaforma." };
+  else if (!feedPag) e[7] = { stato: "todo", etichetta: "Da fare", testo: "Sblocca i dati al passo 1." };
+  else {
+    const vecchio = oreFa(metaPag.generated_at) > 20;
+    const scoperto = per && per.da < metaPag.from;
+    e[7] = scoperto ? { stato: "warn", etichetta: "Periodo troppo vecchio", testo: `I pagamenti Slope disponibili partono dal ${fmtG(metaPag.from)}: scegli un periodo più recente.` }
+      : { stato: vecchio ? "warn" : "ok", etichetta: vecchio ? "Dati vecchi" : "OK", testo: `${metaPag.counts.pagamenti} pagamenti Slope, aggiornati il ${quando(metaPag.generated_at)}${vecchio ? ": l'aggiornamento automatico non è andato a buon fine" : " (si aggiornano alle 6:37 e alle 11:37)"}.` };
+  }
+
+  // 8. Avvio
+  const motivi: string[] = [];
+  if (e[1].stato === "todo" || e[1].stato === "warn") motivi.push("passo 1");
+  if (e[2].stato !== "ok") motivi.push("passo 2");
+  if (![e[3], e[5], e[6]].some((x) => x.stato === "ok")) motivi.push("almeno una fonte di incassi (passo 3, 5 o 6)");
+  if (e[4].stato === "warn") motivi.push("passo 4");
+  if (e[5].stato === "todo") motivi.push("passo 5 (carica o salta)");
+  if (modo === "github" && e[7].stato !== "ok" && e[7].etichetta !== "Dati vecchi") motivi.push("passo 7");
+  const pronto = motivi.length === 0;
+  e[8] = risultato && !datiDiProva ? { stato: "ok", etichetta: "OK", testo: "Controllo fatto. Apri «Controllo pagamenti» per vedere i risultati; se cambi file o periodo, premi di nuovo." }
+    : pronto ? { stato: "todo", etichetta: "Pronto", testo: "Tutto pronto: avvia il controllo." }
+    : { stato: "opt", etichetta: "In attesa", testo: `Prima completa: ${motivi.join(", ")}.` };
+  ($("#btnAvvia") as HTMLButtonElement).disabled = !pronto;
+  ($("#btnAvvia") as HTMLButtonElement).textContent = risultato && !datiDiProva ? "Rifai il controllo al centesimo" : "Avvia il controllo al centesimo";
+
+  for (let n = 1; n <= 8; n++) {
+    const li = $(`#passo-${n}`);
+    li.className = `passo ${e[n].stato}`;
+    (li.querySelector(".esito") as HTMLElement).textContent = e[n].stato === "ok" ? `✓ ${e[n].etichetta}` : e[n].etichetta;
+    (li.querySelector(".dettaglio-esito") as HTMLElement).textContent = e[n].testo;
+  }
+  document.querySelectorAll<HTMLButtonElement>("[data-salta]").forEach((b) => {
+    const n = Number(b.dataset.salta);
+    b.textContent = saltati.has(n) ? "Annulla: voglio controllarlo" : n === 5 ? "Salta: oggi non controllo i bonifici" : "Salta: niente Hogast in questo periodo";
+  });
 }
 
 // ---------- Slope ----------
@@ -611,8 +714,7 @@ async function sblocca(pwd: string, silenzioso = false): Promise<boolean> {
       pill.className = vecchio ? "pill warn" : "pill ok";
     } else { pill.textContent = "Pagamenti Slope non ancora pubblicati"; pill.className = "pill warn"; }
     disegnaImpostazioni();
-    if (feedPag && incassi.length) { const p = periodoControllo(); if (p) usaFeedPagamenti(p, true); }
-    else ricalcola();
+    ricalcola();
     mostraPagina();
     return true;
   } catch (e) {
@@ -939,8 +1041,26 @@ function collegaEventi(): void {
   collegaBackup();
   $("#formSblocco").addEventListener("submit", (e) => { e.preventDefault(); const v = ($("#pwd") as HTMLInputElement).value; if (v) sblocca(v); });
   $("#btnBlocca").addEventListener("click", () => { scriviLocale(CHIAVE_PASSWORD, null); location.reload(); });
-  const per = () => { periodoScelto.da = ($("#pDa") as HTMLInputElement).value; periodoScelto.a = ($("#pA") as HTMLInputElement).value; if (modo === "github" && feedPag) { const p = periodoControllo(); if (p) { usaFeedPagamenti(p, true); return; } } pagamenti = modo === "claude" ? pagamenti : null; ricalcola(); };
+  const per = () => impostaPeriodo(($("#pDa") as HTMLInputElement).value, ($("#pA") as HTMLInputElement).value);
   $("#pDa").addEventListener("change", per); $("#pA").addEventListener("change", per);
+  const oggiG = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Rome" }).format(new Date());
+  $("#btnIeri").addEventListener("click", () => { const g = spostaGiorno(oggiG(), -1); impostaPeriodo(g, g); });
+  $("#btn7").addEventListener("click", () => impostaPeriodo(spostaGiorno(oggiG(), -7), spostaGiorno(oggiG(), -1)));
+  $("#btnMese").addEventListener("click", () => {
+    const o = oggiG(); const primo = `${o.slice(0, 7)}-01`; const fine = spostaGiorno(primo, -1);
+    impostaPeriodo(`${fine.slice(0, 7)}-01`, fine);
+  });
+  document.querySelectorAll<HTMLButtonElement>("[data-salta]").forEach((b) => b.addEventListener("click", () => {
+    const n = Number(b.dataset.salta);
+    if (saltati.has(n)) saltati.delete(n); else saltati.add(n);
+    disegnaPassi();
+  }));
+  $("#btnMostraSblocco").addEventListener("click", () => { mostraSblocco(true); window.scrollTo({ top: 0, behavior: "smooth" }); });
+  $("#btnAvvia").addEventListener("click", () => {
+    const p = periodoControllo();
+    if (!p) return;
+    if (modo === "github") usaFeedPagamenti(p); else leggiSlope();
+  });
 }
 
 async function avvia(): Promise<void> {

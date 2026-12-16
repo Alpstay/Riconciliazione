@@ -17,7 +17,7 @@
    LAYOUT: sidebar fissa 248px + area di lavoro fino a 1180px; sotto 860px il menu diventa una barra orizzontale. */
 :root{color-scheme:light dark;--bg:light-dark(#ffffff,#121715);--ink:light-dark(#1d2823,#e8ede9);--mute:light-dark(#5d6b64,#9aa8a1);--line:light-dark(#e3e8e5,#2a332f);--soft:light-dark(#f4f7f5,#1a211e);--side:light-dark(#f7f9f8,#161c19);--pine:light-dark(#21483a,#8fc4ad);--ok:light-dark(#1d7a4c,#5fcf94);--okb:light-dark(#e6f4ec,#173527);--err:light-dark(#b42318,#ff8a80);--errb:light-dark(#fdecea,#3d1c19);--warn:light-dark(#9a5b00,#f2c062);--warnb:light-dark(#fdf3e1,#382c14);--neu:light-dark(#5d6b64,#a9b5af);--neub:light-dark(#eef1ef,#232b28)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
-*{box-sizing:border-box;min-width:0}
+*{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Lato,system-ui,sans-serif;overflow-x:clip}
 h1,h2,h3,h4{font-family:Belleza,Lato,sans-serif;font-weight:400;line-height:1.15;text-wrap:balance;margin:0}
 button,select,input,textarea{font:inherit;font-size:16px;color:inherit}
@@ -197,36 +197,96 @@ main{min-width:0}
   .passi-mini{font-size:14px;margin:8px 0;padding-inline-start:20px}.mini{border-collapse:collapse;font-size:13px}.mini td{border:1px solid var(--line);padding:4px 8px;white-space:nowrap}
   .azioni{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}
   </style>
+  <style>
+  .passi{list-style:none;margin:0;padding:0;display:grid;gap:14px;max-width:980px}
+  .passo{border:1px solid var(--line);border-inline-start:6px solid var(--c,var(--line));border-radius:12px;background:var(--bg)}
+  .passo.ok{--c:var(--ok)}.passo.todo{--c:var(--warn)}.passo.warn{--c:var(--err)}.passo.skip,.passo.opt{--c:var(--line)}
+  .passo-testa{display:flex;gap:14px;align-items:center;padding:14px 18px;flex-wrap:wrap}
+  .num{flex:none;width:40px;height:40px;border-radius:50%;display:grid;place-items:center;font-weight:900;font-size:18px;background:var(--soft);color:var(--ink);border:2px solid var(--c,var(--line))}
+  .passo.ok .num{background:var(--ok);color:#fff;border-color:var(--ok)}
+  .passo-testa h3{font-size:22px;flex:1 1 220px}
+  .esito{font-weight:900;font-size:15px;padding:6px 14px;border-radius:999px;white-space:nowrap;color:var(--c);background:var(--cb,var(--neub))}
+  .passo.ok .esito{--cb:var(--okb)}.passo.todo .esito{--cb:var(--warnb)}.passo.warn .esito{--cb:var(--errb)}.passo.skip .esito,.passo.opt .esito{color:var(--neu)}
+  .passo-corpo{padding:0 18px 18px 72px;display:grid;gap:10px}.passo-corpo>p{margin:0}
+  .dettaglio-esito{font-size:15px;color:var(--mute);margin:0}.passo.warn .dettaglio-esito{color:var(--err);font-weight:700}.passo.todo .dettaglio-esito{color:var(--warn);font-weight:700}
+  .passo .zona{border:1.5px dashed var(--line);border-radius:12px;padding:14px;background:var(--soft);display:grid;gap:10px}
+  .passo .zona.sopra{border-color:var(--pine);border-style:solid}
+  .zona label.carica{display:inline-flex;align-items:center;min-height:44px;padding:0 16px;border-radius:8px;background:var(--bg);border:1px solid var(--line);cursor:pointer;font-weight:700;justify-self:start}
+  .zona label.carica:focus-within{outline:3px solid var(--pine)}.zona input[type=file]{position:absolute;opacity:0;width:1px;height:1px}
+  .zona ul{list-style:none;margin:0;padding:0;font-size:14px;display:grid;gap:8px}
+  .zona li{display:flex;gap:8px;align-items:flex-start;justify-content:space-between;background:var(--bg);border-radius:8px;padding:8px 10px}.zona li.vuoto{background:none;padding:0}
+  .zona li>div{display:grid;gap:2px}.zona li b{overflow-wrap:anywhere}.zona li span{color:var(--mute)}.zona li em{color:var(--warn);font-style:normal}
+  .assegna{display:grid;gap:2px;font-size:13px;color:var(--mute);margin-top:4px}.assegna select{min-height:38px;font-size:14px}
+  button.x{min-height:36px;min-width:36px;padding:0;justify-content:center;font-size:20px;color:var(--mute)}
+  .riga-btn{display:flex;flex-wrap:wrap;gap:10px;align-items:end}.riga-btn label{display:grid;gap:4px;font-size:14px;color:var(--mute)}
+  #tidAvviso{margin:0;padding:10px 14px;border-radius:8px;background:var(--warnb);color:var(--warn)}
+  #mappatura{border:1px solid var(--line);border-radius:12px;padding:18px}
+  #mappatura .campi{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:12px;margin:14px 0}#mappatura label{display:grid;gap:4px;font-size:14px;color:var(--mute)}
+  .passi-mini{font-size:14px;margin:8px 0;padding-inline-start:20px}.mini{border-collapse:collapse;font-size:13px}.mini td{border:1px solid var(--line);padding:4px 8px;white-space:nowrap}
+  .azioni{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}
+  #btnAvvia{min-height:56px;font-size:18px;padding:0 28px}
+  .extra{display:flex;flex-wrap:wrap;gap:10px;margin-top:22px}
+  @media(max-width:600px){.passo-corpo{padding:0 14px 16px}.passo-testa{padding:12px 14px}}
+  </style>
   <section class="pagina" id="p-carica" hidden>
     <h1>Carica file</h1>
-    <p class="intro">Carica gli incassi del periodo da controllare. Puoi trascinare i file sulle caselle. I file restano solo in questa finestra e non vengono salvati.</p>
-    <div class="periodo">
-      <label>Controlla dal<input type="date" id="pDa"></label>
-      <label>al<input type="date" id="pA"></label>
-      <p>Lascia vuoto per controllare tutti i file caricati. <span class="solo-github-i">I file Hobex arrivano da soli dal server SFTP: di partenza si controllano gli ultimi 7 giorni.</span></p>
-    </div>
-    <div class="zone">
-      <div class="zona" id="zona-HOBEX">
-        <span class="tag">CARTE POS · SFTP</span><h3>Hobex</h3>
-        <p>CSV dal server SFTP: Turnover (transazioni), Settlement (lordo, commissioni, netto) e Settlement SUM. Caricali tutti insieme: il tipo viene riconosciuto da solo e i doppioni scartati.</p>
-        <label class="carica">Scegli file CSV<input type="file" accept=".csv,.txt" multiple></label>
-        <ul id="file-HOBEX"></ul>
-      </div>
-      <div class="zona" id="zona-BANCA">
-        <span class="tag">BONIFICI</span><h3>Estratto conto</h3>
-        <p>CSV o Excel dall'home banking. Contano solo le entrate. Il conto viene riconosciuto dall'anagrafica conti bancari; se no sceglilo qui.</p>
-        <label class="carica">Scegli CSV o Excel<input type="file" accept=".csv,.txt,.xlsx,.xls" multiple></label>
-        <ul id="file-BANCA"></ul>
-      </div>
-      <div class="zona" id="zona-HOGAST">
-        <span class="tag">ZAHLKNOPF</span><h3>Hogast</h3>
-        <p>CSV o Excel dei pagamenti con link Hogast. Il contratto indica la struttura; il nome del pagatore aiuta a trovare la prenotazione.</p>
-        <label class="carica">Scegli CSV o Excel<input type="file" accept=".csv,.txt,.xlsx,.xls" multiple></label>
-        <ul id="file-HOGAST"></ul>
-      </div>
-    </div>
-    <p id="tidAvviso" hidden></p>
-    <div id="mappatura" hidden></div>
+    <p class="intro">Segui i passi in ordine. Ogni passo diventa verde con <b>OK</b> quando è a posto; quando i passi obbligatori sono OK si avvia il controllo.</p>
+    <ol class="passi">
+      <li class="passo" id="passo-1"><div class="passo-testa"><span class="num">1</span><h3 id="t-passo-1">Sblocca i dati</h3><span class="esito"></span></div>
+        <div class="passo-corpo"><p class="dettaglio-esito"></p><div class="riga-btn solo-github"><button id="btnMostraSblocco">Scrivi la password</button></div></div></li>
+
+      <li class="passo" id="passo-2"><div class="passo-testa"><span class="num">2</span><h3>Scegli il periodo da controllare</h3><span class="esito"></span></div>
+        <div class="passo-corpo">
+          <div class="riga-btn">
+            <label>Dal<input type="date" id="pDa"></label>
+            <label>al<input type="date" id="pA"></label>
+            <button id="btnIeri">Ieri</button><button id="btn7">Ultimi 7 giorni</button><button id="btnMese">Mese scorso</button>
+          </div>
+          <p class="dettaglio-esito"></p>
+        </div></li>
+
+      <li class="passo" id="passo-3"><div class="passo-testa"><span class="num">3</span><h3>Incassi con carta (POS Hobex)</h3><span class="esito"></span></div>
+        <div class="passo-corpo">
+          <p class="dettaglio-esito"></p>
+          <div class="zona" id="zona-HOBEX">
+            <p class="nota" style="margin:0"><span class="solo-github-i">Arrivano da soli dal server SFTP. Se mancano, </span>carica i CSV Hobex (Turnover, Settlement, SUM), anche tutti insieme. Puoi trascinarli qui.</p>
+            <label class="carica">Scegli i file CSV<input type="file" accept=".csv,.txt" multiple></label>
+            <ul id="file-HOBEX"></ul>
+          </div>
+        </div></li>
+
+      <li class="passo" id="passo-4"><div class="passo-testa"><span class="num">4</span><h3>Terminali POS registrati</h3><span class="esito"></span></div>
+        <div class="passo-corpo"><p class="dettaglio-esito"></p><p id="tidAvviso" hidden></p></div></li>
+
+      <li class="passo" id="passo-5"><div class="passo-testa"><span class="num">5</span><h3>Bonifici (estratto conto)</h3><span class="esito"></span></div>
+        <div class="passo-corpo">
+          <p class="dettaglio-esito"></p>
+          <div class="zona" id="zona-BANCA">
+            <p class="nota" style="margin:0">CSV o Excel scaricato dall'home banking, che copra il periodo scelto. Contano solo le entrate.</p>
+            <label class="carica">Scegli CSV o Excel<input type="file" accept=".csv,.txt,.xlsx,.xls" multiple></label>
+            <ul id="file-BANCA"></ul>
+          </div>
+          <div id="mappatura" hidden></div>
+          <div class="riga-btn"><button data-salta="5">Salta: oggi non controllo i bonifici</button></div>
+        </div></li>
+
+      <li class="passo" id="passo-6"><div class="passo-testa"><span class="num">6</span><h3>Pagamenti Hogast</h3><span class="esito"></span></div>
+        <div class="passo-corpo">
+          <p class="dettaglio-esito"></p>
+          <div class="zona" id="zona-HOGAST">
+            <p class="nota" style="margin:0">CSV o Excel dei pagamenti con link Hogast (Zahlknopf).</p>
+            <label class="carica">Scegli CSV o Excel<input type="file" accept=".csv,.txt,.xlsx,.xls" multiple></label>
+            <ul id="file-HOGAST"></ul>
+          </div>
+          <div class="riga-btn"><button data-salta="6">Salta: niente Hogast in questo periodo</button></div>
+        </div></li>
+
+      <li class="passo" id="passo-7"><div class="passo-testa"><span class="num">7</span><h3>Pagamenti registrati su Slope</h3><span class="esito"></span></div>
+        <div class="passo-corpo"><p class="dettaglio-esito"></p></div></li>
+
+      <li class="passo" id="passo-8"><div class="passo-testa"><span class="num">8</span><h3>Avvia il controllo</h3><span class="esito"></span></div>
+        <div class="passo-corpo"><p class="dettaglio-esito"></p><div><button class="primario" id="btnAvvia" disabled>Avvia il controllo al centesimo</button></div></div></li>
+    </ol>
     <div class="extra"><button id="btnProva">Prova con dati di esempio</button><button id="btnSvuota">Svuota tutto</button></div>
   </section>
 
