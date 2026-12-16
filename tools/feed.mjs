@@ -67,6 +67,8 @@ async function pagamenti(argomenti) {
     else fail(`non riconosco la vista di ${basename(f)}`);
   }
   if (!pag.length) fail("nessun pagamento letto (curated_payment_orders)");
+  if (!saldi.length) fail("mancano i saldi aperti e i numeri di prenotazione (passi 2 e 3 di tools/AGGIORNA.md): non pubblico");
+  if (!contatti.length) fail("mancano gli intestatari (passo 3 di tools/AGGIORNA.md): non pubblico");
 
   const G = oggiRoma();
   const da = spostaGiorno(G, -GIORNI);
