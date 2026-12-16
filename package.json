@@ -1,0 +1,14 @@
+{
+  "name": "riconciliazione",
+  "private": true,
+  "type": "module",
+  "description": "Alpstay – riconciliazione al centesimo degli incassi (Hobex, banca, Hogast) con i pagamenti Slope",
+  "scripts": {
+    "build": "tsc -p .",
+    "test": "tsx test/prova.ts"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.0",
+    "tsx": "^4.19.0"
+  }
+}

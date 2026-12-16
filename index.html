@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Riconciliazione pagamenti Alpstay</title>
+<meta name="claude:search" content="Applicazione Alpstay con menu laterale per riconciliare al centesimo gli incassi reali (POS Hobex, estratto conto, Hogast) con i pagamenti registrati su Slope letti da La Scatola. Mostra controllo riga per riga con guida passo per passo, quadratura giornaliera per struttura, accrediti e commissioni Hobex, e impostazioni con anagrafiche di terminali POS, reparti, conti bancari, contratti Hogast e commissioni. Stile gestionale bianco con sidebar.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Belleza&family=Lato:wght@400;700;900&display=swap" rel="stylesheet">
+<style>
+/* VOICE: gestionale d'ufficio calmo e preciso, per chi chiude i conti ogni giorno.
+   IDEA: il registro di riconciliazione — soldi veri a sinistra, Slope a destra, verdetto al centesimo a margine.
+   PICTURE: la tabella di controllo con la striscia degli stati in cima; la sidebar è l'indice del registro.
+   COLOUR and TYPE: bianco Alpstay, inchiostro abete, verde/rosso/ambra solo per gli stati; Belleza titoli, Lato testo.
+   LAYOUT: sidebar fissa 248px + area di lavoro fino a 1180px; sotto 860px il menu diventa una barra orizzontale. */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#121715);--ink:light-dark(#1d2823,#e8ede9);--mute:light-dark(#5d6b64,#9aa8a1);--line:light-dark(#e3e8e5,#2a332f);--soft:light-dark(#f4f7f5,#1a211e);--side:light-dark(#f7f9f8,#161c19);--pine:light-dark(#21483a,#8fc4ad);--ok:light-dark(#1d7a4c,#5fcf94);--okb:light-dark(#e6f4ec,#173527);--err:light-dark(#b42318,#ff8a80);--errb:light-dark(#fdecea,#3d1c19);--warn:light-dark(#9a5b00,#f2c062);--warnb:light-dark(#fdf3e1,#382c14);--neu:light-dark(#5d6b64,#a9b5af);--neub:light-dark(#eef1ef,#232b28)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Lato,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3,h4{font-family:Belleza,Lato,sans-serif;font-weight:400;line-height:1.15;text-wrap:balance;margin:0}
+button,select,input,textarea{font:inherit;font-size:16px;color:inherit}
+button,.btn{min-height:44px;padding:0 16px;border-radius:8px;border:1px solid var(--line);background:var(--bg);cursor:pointer;display:inline-flex;align-items:center;text-decoration:none;color:inherit}
+button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-visible,tr:focus-visible,a:focus-visible{outline:3px solid var(--pine);outline-offset:2px}
+button.primario{background:var(--pine);border-color:var(--pine);color:var(--bg);font-weight:700}button:disabled{opacity:.45;cursor:not-allowed}
+select,input,textarea{min-height:44px;border:1px solid var(--line);border-radius:8px;background:var(--bg);padding:0 10px}textarea{padding:8px 10px;width:100%}
+a{color:var(--pine)}.nota{color:var(--mute);font-size:14px;margin:8px 0 0}.vuoto{color:var(--mute)}
+.badge{display:inline-block;padding:3px 9px;border-radius:999px;font-size:13px;font-weight:700;white-space:nowrap;color:var(--c);background:var(--cb)}
+.ok{--c:var(--ok);--cb:var(--okb)}.err{--c:var(--err);--cb:var(--errb)}.warn{--c:var(--warn);--cb:var(--warnb)}.neutro{--c:var(--neu);--cb:var(--neub)}
+.scroll{overflow-x:auto}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mute)}.stack td:empty{display:none}}
+</style>
+<script type="module" src="js/stack.js"></script>
+</head>
+<body>
+
+<style>
+.app{display:grid;grid-template-columns:248px minmax(0,1fr);min-height:100vh}
+nav{background:var(--side);border-inline-end:1px solid var(--line);padding:22px 14px;position:sticky;top:0;height:100vh;overflow-y:auto;display:flex;flex-direction:column;gap:4px}
+.logo{padding:0 10px 18px}.logo b{font-family:Belleza,sans-serif;font-weight:400;font-size:24px;display:block;color:var(--pine)}.logo small{font-size:11px;letter-spacing:.06em;color:var(--mute)}
+.gruppo{font-size:12px;font-weight:700;color:var(--mute);padding:16px 10px 6px}
+nav a{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:42px;padding:0 10px;border-radius:8px;color:var(--ink);text-decoration:none;font-size:15px}
+nav a:hover{background:var(--soft)}nav a.attivo{background:var(--pine);color:var(--bg);font-weight:700}
+.nb{font-size:12px;font-weight:900;border-radius:999px;padding:1px 8px;line-height:1.6}.nb:empty{display:none}
+.nb.err{background:var(--err);color:#fff}.nb.warn{background:var(--warn);color:#fff}nav a.attivo .nb{background:var(--bg);color:var(--pine)}
+.piede{margin-top:auto;padding:16px 10px 0;font-size:12px;color:var(--mute)}
+@media(max-width:860px){.app{grid-template-columns:1fr}nav{position:sticky;top:0;z-index:5;height:auto;flex-direction:row;overflow-x:auto;padding:8px;gap:4px;border-inline-end:0;border-bottom:1px solid var(--line)}nav a{flex:none;white-space:nowrap}.logo,.gruppo,.piede{display:none}}
+</style>
+<div class="app">
+<nav aria-label="Menu">
+  <div class="logo"><b>Alpstay</b><small>BE FREE. STAY TRUE</small></div>
+  <div class="gruppo">Controllo</div>
+  <a href="#controllo">Controllo pagamenti <span class="nb" id="b-controllo"></span></a>
+  <a href="#quadratura">Quadratura giornaliera <span class="nb" id="b-quadratura"></span></a>
+  <a href="#accrediti">Accrediti Hobex <span class="nb" id="b-accrediti"></span></a>
+  <a href="#carica">Carica file</a>
+  <div class="gruppo">Impostazioni</div>
+  <a href="#pos">Terminali POS <span class="nb" id="b-pos"></span></a>
+  <a href="#reparti">Strutture e reparti</a>
+  <a href="#conti">Conti bancari</a>
+  <a href="#hogast">Contratti Hogast</a>
+  <a href="#commissioni">Commissioni Hobex</a>
+  <a href="#regole">Regole di abbinamento</a>
+  <a href="#backup">Backup impostazioni</a>
+  <div class="gruppo">Aiuto</div>
+  <a href="#guida">Guida</a>
+  <div class="piede">Dati Slope da La Scatola. Gli ID di Slope non vengono mai modificati.</div>
+</nav>
+
+<style>
+main{min-width:0}
+.barra{position:sticky;top:0;z-index:4;background:var(--bg);border-bottom:1px solid var(--line);padding:10px max(3vw,16px);display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center}
+.barra .sp{flex:1}#periodo{font-size:14px;color:var(--mute)}#avanzamento{font-size:14px;color:var(--pine);font-weight:700}
+.pill{display:inline-flex;align-items:center;gap:8px;padding:6px 12px;border-radius:999px;font-size:14px;background:var(--neub);color:var(--neu);white-space:nowrap}
+.pill.ok{background:var(--okb);color:var(--ok)}.pill.warn{background:var(--warnb);color:var(--warn)}.pill::before{content:"";width:8px;height:8px;border-radius:50%;background:currentColor}
+#barraModifiche{background:var(--warnb);color:var(--warn);padding:10px max(3vw,16px);display:flex;flex-wrap:wrap;gap:10px;align-items:center;position:sticky;top:65px;z-index:3}
+#barraModifiche span{flex:1;font-weight:700}
+.avviso-box{padding:0 max(3vw,16px)}.avviso{margin:14px 0 0;padding:12px 16px;border-radius:8px;background:var(--neub)}.avviso.err{background:var(--errb);color:var(--err)}.avviso.ok{background:var(--okb);color:var(--ok)}
+.pagina{padding:clamp(20px,3vw,40px) max(3vw,16px) 64px;max-width:1240px}
+.pagina>h1{font-size:clamp(30px,3.6vw,42px)}.pagina>.intro{color:var(--mute);margin:8px 0 22px;max-width:70ch}
+.info{background:var(--neub);padding:10px 14px;border-radius:8px;margin:0 0 14px}
+.solo-github,.solo-github-i{display:none}body.github .solo-github{display:block}body.github .solo-github-i{display:inline}body.github .solo-claude{display:none}
+#sblocco{margin:18px max(3vw,16px) 0;border:1px solid var(--line);border-inline-start:5px solid var(--pine);border-radius:12px;padding:18px 20px;max-width:760px;background:var(--soft)}
+#sblocco h2{font-size:24px;margin-bottom:6px}#sblocco ul{margin:8px 0 14px;padding-inline-start:18px;color:var(--mute);font-size:14px}
+#formSblocco{display:flex;flex-wrap:wrap;gap:10px;align-items:center}#formSblocco input[type=password]{flex:1 1 220px}
+#formSblocco label{display:flex;gap:6px;align-items:center;font-size:14px;color:var(--mute)}#formSblocco input[type=checkbox]{min-height:auto;width:18px;height:18px}
+#sbloccoErrore{color:var(--err);font-weight:700;margin:8px 0 0;min-height:1.2em}
+.periodo{display:flex;flex-wrap:wrap;gap:12px;align-items:end;margin:0 0 20px;padding:14px 16px;border:1px solid var(--line);border-radius:12px}.periodo label{display:grid;gap:4px;font-size:14px;color:var(--mute)}.periodo p{margin:0;flex:1 1 260px;font-size:14px;color:var(--mute)}
+@media(max-width:860px){#barraModifiche{top:auto;position:static}#barraModifiche span{flex-basis:100%}.barra{position:static}}
+</style>
+<main>
+  <div class="barra">
+    <span id="stato-scatola" class="pill">Collegamento a La Scatola…</span>
+    <span id="periodo"></span>
+    <span id="avanzamento" aria-live="polite"></span>
+    <span class="sp"></span>
+    <button id="btnExcel">Scarica Excel</button>
+    <button class="primario" id="btnSlope" disabled>Leggi Slope e confronta</button>
+  </div>
+  <div id="barraModifiche" hidden><span>Impostazioni modificate, non ancora salvate</span><button id="btnAnnullaMod">Annulla</button><button class="primario" id="btnSalva">Salva impostazioni</button></div>
+  <section id="sblocco" hidden aria-labelledby="sbloccoTitolo">
+    <h2 id="sbloccoTitolo">Sblocca i dati</h2>
+    <p class="nota" style="margin:0">I dati di Slope e di Hobex sono pubblicati cifrati nel repository. Scrivi la password dell'amministrazione.</p>
+    <ul id="sbloccoInfo"></ul>
+    <form id="formSblocco" autocomplete="off">
+      <input type="password" id="pwd" placeholder="Password amministrazione" aria-label="Password amministrazione" autocomplete="current-password">
+      <label><input type="checkbox" id="ricorda" checked> Ricorda su questo computer</label>
+      <button class="primario" id="btnSblocca" type="submit">Sblocca</button>
+    </form>
+    <p id="sbloccoErrore" role="alert"></p>
+  </section>
+  <div class="avviso-box"><p id="avviso" class="avviso" role="status" hidden></p></div>
+
+  <style>
+  #kpi{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));gap:10px;margin-bottom:16px}
+  .kpi{display:grid;gap:2px;text-align:start;padding:12px 14px;min-height:auto;border-radius:10px;border:1px solid var(--line);border-inline-start:5px solid var(--c);background:var(--bg)}
+  .kpi span{font-size:14px;color:var(--mute)}.kpi b{font-size:30px;line-height:1.1;color:var(--c);font-weight:900}.kpi small{font-size:14px;white-space:nowrap}
+  .kpi.attivo{background:var(--cb);box-shadow:inset 0 0 0 1px var(--c)}
+  .filtri{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:14px;align-items:center}.filtri input[type=search]{flex:1 1 220px}
+  .filtri label{display:inline-flex;gap:6px;align-items:center;font-size:14px;color:var(--mute)}.filtri input[type=checkbox]{min-height:auto;width:18px;height:18px}
+  table.controllo,table.bon,table.ed{width:100%;border-collapse:collapse;font-size:14px}
+  .controllo th,.bon th,.ed th{text-align:start;font-size:13px;color:var(--mute);font-weight:700;padding:8px;border-bottom:2px solid var(--ink);white-space:nowrap}
+  .controllo td,.bon td,.ed td{padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+  .controllo tbody tr[data-id]{cursor:pointer}.controllo tbody tr[data-id]:hover{background:var(--soft)}
+  .num{text-align:end!important;white-space:nowrap;font-variant-numeric:tabular-nums}.nowrap{white-space:nowrap}.diff{color:var(--err);font-weight:700}
+  .cosa{font-weight:700;max-width:28ch}.spunta{margin-top:4px}tr.verificata td{opacity:.7}
+  tr.aperta{background:var(--soft)}tr.dettaglio>td{background:var(--soft);padding:6px 14px 18px}
+  .det{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:20px}
+  .voci{margin:6px 0 0;padding-inline-start:18px;display:grid;gap:6px}.voci small{color:var(--mute);overflow-wrap:anywhere}.perche{margin:0}
+  .guida{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:14px 16px}.guida h4{font-size:19px;margin-bottom:8px;color:var(--pine)}
+  .guida ol{margin:0;padding-inline-start:22px;display:grid;gap:10px}.guida li.fatto>label span{color:var(--mute);text-decoration:line-through}
+  .spunta-passo{display:flex;gap:10px;align-items:flex-start;cursor:pointer}.spunta-passo input{min-height:auto;width:20px;height:20px;margin-top:2px;flex:none}
+  .az{margin:8px 0 0 30px}.riga-az{display:flex;flex-wrap:wrap;gap:8px}.cand ul{margin:6px 0;padding-inline-start:18px}
+  .verifica{border-top:1px solid var(--line);margin-top:14px;padding-top:12px;display:grid;gap:8px;justify-items:start}.verifica label{display:grid;gap:4px;font-size:14px;color:var(--mute);width:100%}
+  #controlloVuoto{border:1.5px dashed var(--line);border-radius:12px;padding:24px;max-width:720px}#controlloVuoto h3{font-size:24px;margin-bottom:8px}
+  .riga-titolo{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;margin-bottom:16px}#aggiornato{color:var(--mute);font-size:14px}
+  #provaEtichetta{font-size:13px;color:var(--warn);background:var(--warnb);padding:4px 10px;border-radius:6px}
+  button.secondario{margin-top:12px}button.link{border:0;background:none;color:var(--pine);font-weight:700;padding:0;min-height:auto;text-decoration:underline}
+  @media(max-width:900px){.det{grid-template-columns:1fr}}
+  @media(max-width:600px){table.stack td{padding:3px 0 3px 8em!important;border:0;text-align:start!important;white-space:normal}table.stack tbody tr{border-bottom:1px solid var(--line);padding-block:12px}.cosa{max-width:none}tr.dettaglio>td{padding:8px 0!important}tr.dettaglio>td::before{display:none}.az{margin-left:0}}
+  </style>
+  <section class="pagina" id="p-controllo" hidden>
+    <h1>Controllo pagamenti</h1>
+    <p class="intro">Ogni incasso reale confrontato con Slope. Una riga è OK solo se gli importi combaciano al centesimo. Apri una riga rossa o ambra per la guida passo per passo.</p>
+    <div id="controlloVuoto"></div>
+    <div id="controlloPieno" hidden>
+      <div class="riga-titolo"><span id="provaEtichetta" hidden>Dati di prova, non reali</span><span id="aggiornato"></span></div>
+      <div id="kpi"></div>
+      <div class="filtri">
+        <input id="cerca" type="search" placeholder="Cerca ospite, n° prenotazione, importo, terminale…" aria-label="Cerca">
+        <select id="fStruttura" aria-label="Struttura"></select>
+        <select id="fFonte" aria-label="Fonte"><option value="">Tutte le fonti</option><option value="HOBEX">Hobex</option><option value="BANCA">Banca</option><option value="HOGAST">Hogast</option></select>
+        <label><input type="checkbox" id="mostraVerificate"> Mostra verificate (<span id="contaVerificate">0</span>)</label>
+        <button id="btnAzzeraFiltri">Azzera filtri</button>
+      </div>
+      <div id="tabella"></div>
+    </div>
+  </section>
+
+  <section class="pagina" id="p-quadratura" hidden>
+    <h1>Quadratura giornaliera</h1>
+    <p class="intro">Per ogni giorno e struttura: totale incassato ai POS Hobex contro totale carte registrato su Slope. La differenza deve essere 0,00 €. Se non lo è, il link apre le righe che la spiegano. Una differenza può essere giusta: i pagamenti online o con carta virtuale OTA sono su Slope ma non passano dal POS.</p>
+    <div id="quadraturaTab"></div>
+  </section>
+
+  <style>
+  .anom{border:1px solid var(--line);border-radius:10px;padding:10px 14px;margin-bottom:8px}.anom summary{cursor:pointer;line-height:1.8}.anom ol{margin:8px 0 4px;padding-inline-start:22px;display:grid;gap:4px}
+  .grande{font-size:15px;padding:8px 14px}h2.sez{font-size:26px;margin:32px 0 12px}
+  .bon tfoot td{font-weight:700;border-top:2px solid var(--ink);border-bottom:0}code{font-size:13px;overflow-wrap:anywhere}
+  </style>
+  <section class="pagina" id="p-accrediti" hidden>
+    <h1>Accrediti Hobex</h1>
+    <p class="intro">Ogni bonifico Hobex: lordo, disagio, commissione per transazione, IVA e netto, controllati al centesimo contro il file SUM, il contratto e l'estratto conto.</p>
+    <div id="bonifici"></div>
+    <h2 class="sez">Controlli al centesimo</h2>
+    <div id="anomalie"></div>
+  </section>
+
+  <style>
+  .zone{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:16px}
+  .zona{border:1.5px dashed var(--line);border-radius:12px;padding:18px;background:var(--soft);display:flex;flex-direction:column;gap:10px}
+  .zona.sopra{border-color:var(--pine);border-style:solid}.zona h3{font-size:22px}.zona p{margin:0;font-size:14px;color:var(--mute)}
+  .zona label.carica{display:inline-flex;align-items:center;min-height:44px;padding:0 16px;border-radius:8px;background:var(--bg);border:1px solid var(--line);cursor:pointer;font-weight:700;align-self:flex-start}
+  .zona label.carica:focus-within{outline:3px solid var(--pine)}.zona input[type=file]{position:absolute;opacity:0;width:1px;height:1px}
+  .zona ul{list-style:none;margin:0;padding:0;font-size:14px;display:grid;gap:8px}
+  .zona li{display:flex;gap:8px;align-items:flex-start;justify-content:space-between;background:var(--bg);border-radius:8px;padding:8px 10px}.zona li.vuoto{background:none;padding:0}
+  .zona li>div{display:grid;gap:2px}.zona li b{overflow-wrap:anywhere}.zona li span{color:var(--mute)}.zona li em{color:var(--warn);font-style:normal}
+  .assegna{display:grid;gap:2px;font-size:13px;color:var(--mute);margin-top:4px}.assegna select{min-height:38px;font-size:14px}
+  button.x{min-height:36px;min-width:36px;padding:0;justify-content:center;font-size:20px;color:var(--mute)}
+  .tag{font-size:12px;font-weight:700;color:var(--pine)}
+  #tidAvviso{margin:14px 0 0;padding:10px 14px;border-radius:8px;background:var(--warnb);color:var(--warn)}
+  .extra{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}
+  #mappatura{margin-top:18px;border:1px solid var(--line);border-radius:12px;padding:18px}
+  #mappatura .campi{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:12px;margin:14px 0}#mappatura label{display:grid;gap:4px;font-size:14px;color:var(--mute)}
+  .passi-mini{font-size:14px;margin:8px 0;padding-inline-start:20px}.mini{border-collapse:collapse;font-size:13px}.mini td{border:1px solid var(--line);padding:4px 8px;white-space:nowrap}
+  .azioni{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}
+  </style>
+  <section class="pagina" id="p-carica" hidden>
+    <h1>Carica file</h1>
+    <p class="intro">Carica gli incassi del periodo da controllare. Puoi trascinare i file sulle caselle. I file restano solo in questa finestra e non vengono salvati.</p>
+    <div class="periodo">
+      <label>Controlla dal<input type="date" id="pDa"></label>
+      <label>al<input type="date" id="pA"></label>
+      <p>Lascia vuoto per controllare tutti i file caricati. <span class="solo-github-i">I file Hobex arrivano da soli dal server SFTP: di partenza si controllano gli ultimi 7 giorni.</span></p>
+    </div>
+    <div class="zone">
+      <div class="zona" id="zona-HOBEX">
+        <span class="tag">CARTE POS · SFTP</span><h3>Hobex</h3>
+        <p>CSV dal server SFTP: Turnover (transazioni), Settlement (lordo, commissioni, netto) e Settlement SUM. Caricali tutti insieme: il tipo viene riconosciuto da solo e i doppioni scartati.</p>
+        <label class="carica">Scegli file CSV<input type="file" accept=".csv,.txt" multiple></label>
+        <ul id="file-HOBEX"></ul>
+      </div>
+      <div class="zona" id="zona-BANCA">
+        <span class="tag">BONIFICI</span><h3>Estratto conto</h3>
+        <p>CSV o Excel dall'home banking. Contano solo le entrate. Il conto viene riconosciuto dall'anagrafica conti bancari; se no sceglilo qui.</p>
+        <label class="carica">Scegli CSV o Excel<input type="file" accept=".csv,.txt,.xlsx,.xls" multiple></label>
+        <ul id="file-BANCA"></ul>
+      </div>
+      <div class="zona" id="zona-HOGAST">
+        <span class="tag">ZAHLKNOPF</span><h3>Hogast</h3>
+        <p>CSV o Excel dei pagamenti con link Hogast. Il contratto indica la struttura; il nome del pagatore aiuta a trovare la prenotazione.</p>
+        <label class="carica">Scegli CSV o Excel<input type="file" accept=".csv,.txt,.xlsx,.xls" multiple></label>
+        <ul id="file-HOGAST"></ul>
+      </div>
+    </div>
+    <p id="tidAvviso" hidden></p>
+    <div id="mappatura" hidden></div>
+    <div class="extra"><button id="btnProva">Prova con dati di esempio</button><button id="btnSvuota">Svuota tutto</button></div>
+  </section>
+
+  <style>
+  .ed td input[type=text],.ed td input[type=number],.ed td select{width:100%;min-width:90px}.ed td input[type=checkbox]{min-height:auto;width:20px;height:20px}
+  .multi{display:grid;gap:4px;font-size:14px}.multi label{display:flex;gap:6px;align-items:center;white-space:nowrap}.multi input{min-height:auto;width:18px;height:18px}
+  #tidTrovati{margin-top:16px}#tidTrovati p{margin:0 0 6px;color:var(--warn);font-weight:700}
+  .regole{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:20px}
+  .card{border:1px solid var(--line);border-radius:12px;padding:16px;display:grid;gap:12px;align-content:start}.card h3{font-size:20px}
+  .card label{display:grid;gap:4px;font-size:14px;color:var(--mute)}.metodi{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:14px}.metodi label{display:flex;gap:6px;align-items:center;color:var(--ink)}.metodi input{min-height:auto;width:18px;height:18px}
+  .card .spiega{font-size:13px;color:var(--mute);margin:0}
+  @media(max-width:600px){table.ed td{padding-inline-start:9em!important}table.ed td::before{width:8.5em;margin-inline-start:-9em}}
+  </style>
+  <section class="pagina" id="p-pos" hidden>
+    <h1>Terminali POS Hobex</h1>
+    <p class="intro">Registra ogni terminale con il suo TID, il numero che compare nei file Hobex. Serve a sapere di quale struttura è ogni incasso. Per le casse dei ristoranti (B24, Blue Restaurant) togli «Confronta con Slope»: quegli incassi non vanno cercati su Slope.</p>
+    <div id="edPos"></div>
+    <div id="tidTrovati"></div>
+  </section>
+
+  <section class="pagina" id="p-reparti" hidden>
+    <h1>Strutture e reparti</h1>
+    <p class="intro">Hotel e punti vendita a cui assegnare POS, conti e contratti. Il collegamento a «Struttura su Slope» usa gli ID di La Scatola, che non vengono mai modificati. Un reparto senza struttura Slope (es. un ristorante esterno) esclude i suoi incassi dal confronto.</p>
+    <div id="edReparti"></div>
+  </section>
+
+  <section class="pagina" id="p-conti" hidden>
+    <h1>Conti bancari</h1>
+    <p class="intro">I conti su cui arrivano bonifici degli ospiti e accrediti Hobex/Hogast. «Riceve pagamenti di» limita il confronto alle strutture giuste. «Riconosci il file da» assegna da solo l'estratto conto caricato: scrivi una parola che compare nel nome del file o le ultime cifre dell'IBAN.</p>
+    <div id="edConti"></div>
+  </section>
+
+  <section class="pagina" id="p-hogast" hidden>
+    <h1>Contratti Hogast</h1>
+    <p class="intro">I contratti Zahlknopf con il numero cliente e la struttura. Il numero viene cercato nel nome o nel contenuto del file per assegnarlo da solo.</p>
+    <div id="edHogast"></div>
+  </section>
+
+  <section class="pagina" id="p-commissioni" hidden>
+    <h1>Commissioni Hobex</h1>
+    <p class="intro">Le condizioni del contratto Hobex per circuito: disagio in percentuale del lordo e commissione fissa per transazione, IVA esclusa. Con questi dati la piattaforma segnala al centesimo ogni transazione su cui è stato trattenuto più del dovuto. Lascia vuoto per non controllare un circuito.</p>
+    <div id="edComm"></div>
+  </section>
+
+  <section class="pagina" id="p-regole" hidden>
+    <h1>Regole di abbinamento</h1>
+    <p class="intro">Come la piattaforma cerca la corrispondenza. L'esito OK richiede sempre l'importo identico al centesimo: le tolleranze servono solo a proporre «Importo diverso» quando il legame è sicuro.</p>
+    <div class="regole">
+      <div class="card"><h3>Date</h3>
+        <label>Giorni tra POS e registrazione su Slope<input id="sCarta" type="number" min="0" max="5"></label>
+        <label>Giorni tra bonifico e registrazione su Slope<input id="sBonifico" type="number" min="0" max="30"></label>
+        <p class="spiega">Un pagamento può essere registrato su Slope prima o dopo l'incasso: la ricerca guarda avanti e indietro di questi giorni.</p>
+      </div>
+      <div class="card"><h3>«Importo diverso»</h3>
+        <label>Proponi se la differenza è al massimo (€)<input id="sDiffE" type="number" min="0" max="1000"></label>
+        <label>… e al massimo (%)<input id="sDiffP" type="number" min="0" max="100"></label>
+        <p class="spiega">Vale il più piccolo dei due limiti. Solo con stessa struttura e giorno (POS) o nome ospite nella causale (banca). Non è mai un OK.</p>
+      </div>
+      <div class="card"><h3>Metodi di pagamento su Slope</h3>
+        <label>Gli incassi POS Hobex su Slope sono</label><div class="metodi" id="mCarta"></div>
+        <label>I bonifici su Slope sono</label><div class="metodi" id="mBonifico"></div>
+        <label>I pagamenti Hogast su Slope sono</label><div class="metodi" id="mHogast"></div>
+      </div>
+      <div class="card"><h3>Accrediti da escludere</h3>
+        <label>Parole nella causale bancaria (virgola)<textarea id="sParole" rows="4"></textarea></label>
+        <p class="spiega">Accrediti cumulativi che non sono pagamenti di un ospite: payout OTA, PayPal, accrediti Hobex e Hogast.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="pagina" id="p-backup" hidden>
+    <h1>Backup impostazioni</h1>
+    <p class="intro">Tutte le anagrafiche (POS, reparti, conti, Hogast, commissioni, regole) in un file. Fai un backup prima di modifiche importanti; per ripristinare incolla il testo o scegli il file, poi salva.</p>
+    <div class="azioni"><button id="btnScaricaBackup">Scarica backup (.json)</button><button id="btnCopiaBackup">Copia negli appunti</button></div>
+    <div class="solo-github">
+      <h2 class="sez">Pubblica per lo staff (GitHub)</h2>
+      <ol class="passi-mini">
+        <li>Salva le impostazioni.</li>
+        <li>Premi «Crea impostazioni.json»: il file è cifrato con la password dei dati e contiene anche le righe verificate.</li>
+        <li>Su GitHub, nel repository della piattaforma: «Add file» → «Upload files», trascina <code>impostazioni.json</code> (sostituisce quello vecchio) e premi «Commit changes».</li>
+        <li>Entro un paio di minuti tutti i computer che aprono la pagina usano le nuove impostazioni.</li>
+      </ol>
+      <div class="azioni"><input type="password" id="pwdPubblica" placeholder="Password dei dati (se non hai sbloccato)" aria-label="Password dei dati" autocomplete="off"><button class="primario" id="btnPubblica">Crea impostazioni.json</button><button id="btnBlocca">Dimentica la password su questo computer</button></div>
+    </div>
+    <h2 class="sez">Ripristina</h2>
+    <div class="card" style="max-width:760px">
+      <label>Scegli un file di backup<input type="file" id="fileBackup" accept=".json,.txt"></label>
+      <label>oppure incolla il testo<textarea id="backupTesto" rows="8" spellcheck="false"></textarea></label>
+      <div><button class="primario" id="btnRipristina">Leggi backup</button></div>
+    </div>
+  </section>
+
+  <style>
+  .guida-pag{max-width:76ch}.guida-pag h2{font-size:26px;margin:28px 0 10px}.guida-pag ol,.guida-pag ul{padding-inline-start:22px;display:grid;gap:8px}
+  .stati{display:grid;gap:10px;margin:10px 0}.stati div{display:grid;grid-template-columns:190px minmax(0,1fr);gap:12px;align-items:start}
+  @media(max-width:600px){.stati div{grid-template-columns:1fr;gap:4px}}
+  </style>
+  <section class="pagina guida-pag" id="p-guida" hidden>
+    <h1>Guida</h1>
+    <p class="intro">Come si usa la piattaforma ogni giorno e cosa significa ogni stato.</p>
+    <h2>Il controllo di ogni giorno</h2>
+    <ol>
+      <li><b>Carica file</b>: trascina i CSV Hobex del giorno (Turnover e Settlement), l'estratto conto e i file Hogast.</li>
+      <li>Se compare l'avviso di <b>terminali non registrati</b>, registrali in Terminali POS e salva.</li>
+      <li>Premi <b>Leggi Slope e confronta</b>.</li>
+      <li>In <b>Controllo pagamenti</b> lavora le righe dall'alto (prima le rosse): apri la riga, segui la guida passo per passo, correggi su Slope.</li>
+      <li>Dopo le correzioni premi <b>Rileggi Slope</b> (La Scatola si aggiorna in 2–3 minuti): le righe corrette diventano OK da sole.</li>
+      <li>Quello che è giusto così (es. pagamento online senza POS) segnalo come <b>verificato</b> con una nota: sparisce dai problemi per tutto lo staff.</li>
+      <li>Controlla la <b>Quadratura giornaliera</b>: ogni struttura deve chiudere a 0,00 € o con differenze spiegate.</li>
+      <li>Una volta a settimana guarda <b>Accrediti Hobex</b>: i bonifici devono coincidere al centesimo con SUM, contratto ed estratto conto.</li>
+      <li>Scarica l'<b>Excel</b> se serve all'amministrazione o al commercialista.</li>
+    </ol>
+    <h2>Cosa significa ogni stato</h2>
+    <div class="stati">
+      <div><span class="badge err">Manca su Slope</span><span>Soldi arrivati davvero, ma su Slope non c'è un pagamento dello stesso importo al centesimo. Va registrato.</span></div>
+      <div><span class="badge err">Manca incasso</span><span>Bonifico segnato su Slope ma non trovato nell'estratto conto. Va verificato con l'ospite o corretto.</span></div>
+      <div><span class="badge warn">Importo diverso</span><span>Stessa prenotazione, importi diversi (anche di 1 centesimo). Va corretto su Slope o spiegato (es. spese bancarie).</span></div>
+      <div><span class="badge warn">Carta senza riscontro</span><span>Carta su Slope senza transazione POS. Spesso è giusto (pagamento online, carta virtuale OTA): verifica e segna come verificata.</span></div>
+      <div><span class="badge ok">OK</span><span>Importo identico al centesimo, data e struttura compatibili. Nessuna azione.</span></div>
+      <div><span class="badge neutro">Escluso</span><span>Incassi che non vanno su Slope: casse dei ristoranti, accrediti cumulativi (Hobex, OTA, PayPal).</span></div>
+    </div>
+    <div class="solo-github">
+    <h2>Versione GitHub: da dove arrivano i dati</h2>
+    <ul>
+      <li><b>Hobex</b>: un'automazione di GitHub scarica ogni giorno i CSV dal server SFTP e li pubblica cifrati in <code>hobex.json</code>. Non serve caricarli a mano.</li>
+      <li><b>Slope</b>: un'attività pianificata legge La Scatola ogni ora e pubblica cifrati i pagamenti degli ultimi 62 giorni in <code>pagamenti.json</code>, con i saldi aperti per la ricerca nella guida.</li>
+      <li><b>Banca e Hogast</b>: si caricano a mano in «Carica file».</li>
+      <li><b>Impostazioni e verifiche</b>: si salvano sul computer; per tutto lo staff si pubblica <code>impostazioni.json</code> (Backup → Pubblica per lo staff).</li>
+      <li>Se in alto compare «dati vecchi», l'aggiornamento automatico non è andato a buon fine: avvisa chi gestisce il repository.</li>
+    </ul>
+    </div>
+    <h2>Se qualcosa non funziona</h2>
+    <ul>
+      <li><b>Un file non viene riconosciuto</b>: per Hobex servono i CSV originali dal server SFTP, non aperti e salvati con Excel. Per la banca, se le colonne non vengono riconosciute la piattaforma ti chiede di sceglierle.</li>
+      <li><b>«La Scatola non disponibile»</b>: apri la pagina da claude.ai e controlla che il connettore La Scatola sia attivo in Impostazioni → Connettori.</li>
+      <li><b>Troppe righe «Manca su Slope» di un terminale</b>: controlla in Terminali POS che sia assegnato alla struttura giusta, o che non sia la cassa di un ristorante.</li>
+      <li><b>Troppi bonifici esclusi o non esclusi</b>: rivedi le parole in Regole di abbinamento.</li>
+      <li><b>Commissioni segnalate su tutte le transazioni</b>: controlla percentuale e fisso del contratto in Commissioni Hobex (attenzione alla virgola: 0,25 significa 0,25%).</li>
+    </ul>
+  </section>
+</main>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js" defer></script>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

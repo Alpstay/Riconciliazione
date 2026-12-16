@@ -1,0 +1,46 @@
+# Scarica i CSV Hobex dal server SFTP e pubblica hobex.json cifrato.
+# Ogni giorno alle 7:20 e alle 13:20 ora italiana (orari GitHub in UTC) e a mano con "Run workflow".
+# Segreti e configurazione: tools/SFTP.md. Il registro di un repository pubblico è pubblico:
+# gli script non stampano mai credenziali né contenuti dei file.
+name: Hobex SFTP
+on:
+  schedule:
+    - cron: "20 5,11 * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: hobex-sftp
+  cancel-in-progress: false
+jobs:
+  hobex:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # Azioni fissate a un commit preciso: il lavoro ha accesso ai segreti.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 20
+      - name: Installa lftp
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq lftp >/dev/null
+      - name: Scarica da Hobex
+        env:
+          HOBEX_SFTP_HOST: ${{ secrets.HOBEX_SFTP_HOST }}
+          HOBEX_SFTP_PORT: ${{ secrets.HOBEX_SFTP_PORT }}
+          HOBEX_SFTP_USER: ${{ secrets.HOBEX_SFTP_USER }}
+          HOBEX_SFTP_KEY: ${{ secrets.HOBEX_SFTP_KEY }}
+          HOBEX_SFTP_PASSWORD: ${{ secrets.HOBEX_SFTP_PASSWORD }}
+          HOBEX_SFTP_DIR: ${{ secrets.HOBEX_SFTP_DIR }}
+          HOBEX_SFTP_KNOWN_HOSTS: ${{ secrets.HOBEX_SFTP_KNOWN_HOSTS }}
+        run: bash tools/hobex-sftp.sh "$RUNNER_TEMP/hobex"
+      - name: Cifra hobex.json
+        env:
+          RICONCILIAZIONE_PASSWORD: ${{ secrets.RICONCILIAZIONE_PASSWORD }}
+        run: node tools/feed.mjs hobex "$RUNNER_TEMP/hobex"
+      - name: Pubblica
+        if: always()
+        run: bash tools/github-commit.sh "Hobex SFTP $(TZ=Europe/Rome date '+%Y-%m-%d %H:%M')" hobex.json stato-hobex.txt
+      - name: Pulizia
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/hobex"

@@ -1,0 +1,102 @@
+// Prova del motore sui file Hobex di esempio + pagamenti Slope e banca simulati.
+// Esecuzione: tsx test/prova.ts
+import { readFileSync } from "node:fs";
+import { decodifica, leggiCsv, leggiHobex, unisciHobex, proponiMappatura, leggiMovimenti, dataOraRoma, importo } from "../src/parse.js";
+import { riconcilia, bonificiHobex, controlliHobex, quadratura } from "../src/match.js";
+import { IMPOSTAZIONI_DEFAULT, migraImpostazioni, type Incasso, type PagamentoSlope, type RiepilogoHobex } from "../src/types.js";
+
+let errori = 0;
+const verifica = (cond: boolean, msg: string): void => { console.log(`${cond ? "✓" : "✗"} ${msg}`); if (!cond) errori++; };
+
+const leggi = (f: string) => { const b = readFileSync(f); return leggiCsv(decodifica(b.buffer.slice(b.byteOffset, b.byteOffset + b.length) as ArrayBuffer)); };
+
+// numeri e date
+verifica(importo("1.240,50") === 1240.5 && importo("57,7") === 57.7 && importo("1,240.50") === 1240.5 && importo("1.240") === 1240 && importo("-30,00") === -30, "importi IT/DE/EN");
+verifica(dataOraRoma("2026-12-09T16:15:23+00:00")?.giorno === "2026-12-09" && dataOraRoma("2026-12-09T23:30:00+00:00")?.giorno === "2026-12-10", "fuso orario Slope → Ortisei");
+
+let incassi: Incasso[] = [];
+const riepiloghi: RiepilogoHobex[] = [];
+for (const f of ["esempi/turnover.csv", "esempi/settlement.csv", "esempi/sum.csv", "esempi/turnover.csv"]) {
+  const e = leggiHobex(leggi(f), f);
+  verifica(!!e, `riconosciuto ${f} come ${e?.tipo}`);
+  if (!e) continue;
+  incassi = unisciHobex(incassi, e.incassi);
+  riepiloghi.push(...e.riepiloghi.filter((r) => !riepiloghi.some((x) => x.sepaRef === r.sepaRef && x.circuito === r.circuito)));
+}
+verifica(incassi.length === 8, `8 transazioni POS uniche (turnover caricato 2 volte): ${incassi.length}`);
+verifica(riepiloghi.length === 3, "3 righe SUM");
+
+// banca simulata: bonifico ospite, bonifico Hobex con riferimento SEPA, bonifico con spese
+const csvBanca = [
+  "Data contabile;Data valuta;Importo;Descrizione",
+  "02.02.2024;02.02.2024;850,00;BONIFICO DA ROSSI MARIO CAPARRA",
+  "30.01.2024;30.01.2024;195,71;HOBEX AG 12345678912345678912A",
+  "03.02.2024;03.02.2024;485,00;SEPA Gutschrift WEBER LUKAS Anzahlung",
+  "04.02.2024;04.02.2024;-120,00;Addebito fornitore",
+  "05.02.2024;05.02.2024;300,00;Bonifico Verdi Giulia",
+].join("\n");
+const tabB = leggiCsv(csvBanca);
+const map = proponiMappatura(tabB);
+verifica(!!map && map.data === 0 && map.importo === 2, "mappatura colonne banca automatica");
+const mov = leggiMovimenti(tabB, map!, "BANCA", "banca.csv");
+verifica(mov.incassi.length === 4 && mov.uscite === 1, "solo entrate dalla banca");
+incassi.push(...mov.incassi);
+
+const P = "11111111-1111-4111-8111-111111111111";
+const slope = (id: string, giorno: string, ore: string, importo: number, metodo: string, ospite?: string): PagamentoSlope => ({
+  paymentId: id, propertyId: P, giorno, minuti: ore ? Number(ore.slice(0, 2)) * 60 + Number(ore.slice(3)) : null,
+  importo, rimborsato: 0, tipo: "EARNEST", metodo, orderId: null, ospite,
+});
+const pagamenti: PagamentoSlope[] = [
+  slope("s1", "2024-01-30", "08:12", 57.7, "CREDIT_CARD"),
+  slope("s2", "2024-01-30", "11:40", 99.6, "CREDIT_CARD"), // = 49,8 + 49,8 (due scontrini)
+  slope("s3", "2024-01-30", "13:30", 40.0, "CREDIT_CARD"), // POS 44,4 → importo diverso
+  slope("s4", "2024-01-28", "07:56", 28.1, "CREDIT_CARD"),
+  slope("s5", "2024-01-28", "08:00", 59.2, "CREDIT_CARD"), // 29,6 + 29,6 (MC + Vpay)
+  slope("s6", "2024-01-31", "", 850, "BANK_TRANSFER", "Mario Rossi"),
+  slope("s7", "2024-02-01", "", 500, "BANK_TRANSFER", "Lukas Weber"), // arrivano 485
+  slope("s8", "2024-01-31", "", 500, "BANK_TRANSFER", "Elena Conti"), // nessun bonifico
+  slope("s9", "2024-01-30", "", 20, "CASH"),
+];
+const imp = migraImpostazioni({ tidStruttura: { "1234567": P } });
+verifica(imp.terminali.length === 1 && imp.terminali[0].repartoId === "acadia", "migrazione vecchie impostazioni TID → anagrafica POS");
+const ris = riconcilia(incassi, pagamenti, imp);
+const stato = (id: string) => ris.righe.find((r) => r.slope.some((s) => s.paymentId === id))?.stato;
+for (const r of ris.righe) console.log("  ", r.stato.padEnd(22), r.incassi.map((i) => `${i.fonte} ${i.giorno} ${i.lordo}`).join(" + ").padEnd(60), "|", r.slope.map((s) => `${s.paymentId} ${s.importo}`).join(" + "), "|", r.cosaFare);
+verifica(stato("s1") === "OK", "POS 57,70 = Slope 57,70");
+verifica(stato("s2") === "OK" && ris.righe.find((r) => r.slope[0]?.paymentId === "s2")!.incassi.length === 2, "due scontrini 49,80 = un pagamento 99,60");
+verifica(stato("s3") === "IMPORTO_DIVERSO", "POS 44,40 vs Slope 40,00 → importo diverso");
+verifica(stato("s5") === "OK", "MC 29,60 + Vpay 29,60 = 59,20");
+verifica(stato("s6") === "OK", "bonifico Rossi 850 = Slope");
+verifica(stato("s7") === "IMPORTO_DIVERSO", "bonifico Weber 485 vs 500 → importo diverso (spese)");
+verifica(stato("s8") === "MANCA_INCASSO", "Conti 500 senza bonifico → manca incasso");
+verifica(ris.righe.some((r) => r.stato === "MANCA_SU_SLOPE" && r.incassi[0]?.lordo === 300), "bonifico Verdi 300 → manca su Slope");
+verifica(ris.righe.some((r) => r.stato === "ESCLUSO" && /HOBEX/.test(r.incassi[0].descrizione)), "accredito Hobex escluso dal confronto ospiti");
+verifica(ris.righe.some((r) => r.stato === "MANCA_SU_SLOPE" && r.incassi[0]?.lordo === 110), "Visa 110 senza Slope → manca su Slope");
+verifica(ris.nonControllati.some((s) => s.paymentId === "s9"), "contanti non controllati");
+
+const bon = bonificiHobex(incassi, riepiloghi);
+verifica(bon.length === 1 && bon[0].netto === 195.71 && bon[0].nettoSum === 195.71, `netto dettaglio = netto SUM (${bon[0]?.netto} / ${bon[0]?.nettoSum})`);
+verifica(bon[0].lordo === 197.3 && bon[0].commissioni === 1.59, `lordo 197,30 commissioni 1,59 (${bon[0].lordo} / ${bon[0].commissioni})`);
+verifica(!!bon[0].inBanca, "bonifico Hobex trovato in banca col riferimento SEPA");
+
+// quadratura al centesimo
+const q = quadratura(ris, pagamenti, imp);
+const q30 = q.find((x) => x.giorno === "2024-01-30")!;
+verifica(q30.posLordo === 201.7 && q30.slopeCarta === 197.3 && q30.differenza === 4.4, `quadratura 30/01: POS 201,70 − Slope 197,30 = 4,40 (${q30.posLordo} / ${q30.slopeCarta} / ${q30.differenza})`);
+
+// commissioni da contratto: Mastercard Debit 0,25% + 0,10 → la seconda transazione (0,20 di disagio) è fuori contratto
+const imp2 = structuredClone(imp);
+imp2.commissioni.find((c) => c.id === "mcd")!.disagioPerc = 0.25;
+imp2.commissioni.find((c) => c.id === "mcd")!.feeFissa = 0.1;
+const an = controlliHobex(incassi, riepiloghi, bon, imp2);
+verifica(an.length === 2 && an.every((a) => a.tipo === "COMMISSIONE") && an.some((a) => a.trovato === 0.2 && a.differenza === 0.03) && an.some((a) => a.trovato === 0.18 && a.differenza === 0.01), `commissione fuori contratto rilevata (${an.map((a) => `${a.tipo} ${a.atteso}→${a.trovato}`).join(", ")})`);
+
+// POS di un ristorante: escluso dal confronto con Slope
+const imp3 = structuredClone(imp);
+imp3.terminali[0].repartoId = "blue";
+const ris3 = riconcilia(incassi, pagamenti, imp3);
+verifica(ris3.righe.filter((r) => r.stato === "ESCLUSO" && r.incassi[0]?.fonte === "HOBEX").length === 8, "POS del Blue Restaurant: tutte le transazioni escluse");
+
+console.log(errori ? `\n${errori} verifiche fallite` : "\nTutte le verifiche superate");
+process.exit(errori ? 1 : 0);

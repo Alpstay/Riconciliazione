@@ -1,0 +1,1142 @@
+// Interfaccia della piattaforma di riconciliazione Alpstay: menu laterale, controllo al centesimo,
+// guida passo per passo sulle anomalie e anagrafiche complete nelle impostazioni.
+import { decodifica, leggiCsv, leggiHobex, leggiMovimenti, proponiMappatura, unisciHobex, unisciPerChiave, spostaGiorno } from "./parse.js";
+import { bonificiHobex, commissioneAttesa, controlliHobex, dataRiga, fmtG, quadratura, riconcilia, terminale } from "./match.js";
+import { cercaSaldiAperti, leggiPagamenti, spiegaErrore, SERVER } from "./slope.js";
+import { creaExcel, ETICHETTE, leggiExcel } from "./excel.js";
+import { guidaRiga } from "./guida.js";
+import { ESEMPIO } from "./esempio.js";
+import { aad, cifra, decifra, PasswordErrata, valida, APP } from "./feed.js";
+import { IMPOSTAZIONI_DEFAULT, METODI_SLOPE, STRUTTURE_SLOPE, migraImpostazioni, } from "./types.js";
+let mcp = null;
+let downloads = null;
+let db = null;
+let incassi = [];
+let riepiloghi = [];
+const files = [];
+const assegnazioni = {};
+let inAttesa = null;
+let pagamenti = null;
+let aggiornamentoSlope = "";
+let datiDiProva = false;
+let imp = structuredClone(IMPOSTAZIONI_DEFAULT);
+let impSalvate = structuredClone(IMPOSTAZIONI_DEFAULT);
+let modificato = false;
+let risultato = null;
+let bonifici = [];
+let anomalie = [];
+let quadrature = [];
+const verifiche = {};
+const filtro = { stati: new Set(), struttura: "", fonte: "", testo: "", limite: 200, mostraVerificate: false };
+const aperte = new Set();
+const passiFatti = {};
+const candidati = {};
+/** "claude" = artefatto su claude.ai (connettore La Scatola); "github" = pagina su GitHub Pages (file cifrati del repository). */
+let modo = "github";
+let password = null;
+let feedPag = null;
+let metaPag = null;
+let metaHobex = null;
+let metaImp = null;
+const periodoScelto = { da: "", a: "" };
+const incassiAttivi = () => incassi.filter((i) => (!periodoScelto.da || i.giorno >= periodoScelto.da) && (!periodoScelto.a || i.giorno <= periodoScelto.a));
+// ---------- utilità DOM ----------
+const $ = (sel) => document.querySelector(sel);
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const euro = (n) => n.toLocaleString("it-IT", { style: "currency", currency: "EUR" });
+const ora = (m) => (m === null ? "" : `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`);
+const nomeStruttura = (id) => imp.reparti.find((r) => r.propertyId === id)?.nome ?? STRUTTURE_SLOPE[id] ?? `Struttura ${id.slice(0, 8)}`;
+const nuovoId = () => Math.random().toString(36).slice(2, 9);
+const FONTI = { HOBEX: "Hobex", BANCA: "Banca", HOGAST: "Hogast" };
+const oggi = () => new Date().toLocaleDateString("it-IT", { timeZone: "Europe/Rome" });
+function avviso(msg, tipo = "info") {
+    const el = $("#avviso");
+    el.textContent = msg;
+    el.className = `avviso ${tipo}`;
+    el.hidden = !msg;
+    if (msg && tipo !== "err")
+        setTimeout(() => { if (el.textContent === msg)
+            el.hidden = true; }, 6000);
+}
+// ---------- navigazione ----------
+const PAGINE = ["controllo", "quadratura", "carica", "accrediti", "pos", "reparti", "conti", "hogast", "commissioni", "regole", "backup", "guida"];
+function vai(hash) {
+    if (location.hash !== `#${hash}`)
+        location.hash = hash;
+    else
+        mostraPagina();
+}
+function mostraPagina() {
+    const h = location.hash.slice(1);
+    const pagina = PAGINE.includes(h) ? h : incassi.length ? "controllo" : "carica";
+    document.querySelectorAll("main > section.pagina").forEach((s) => { s.hidden = s.id !== `p-${pagina}`; });
+    document.querySelectorAll("nav a[href^='#']").forEach((a) => a.classList.toggle("attivo", a.getAttribute("href") === `#${pagina}`));
+    $("main").scrollTop = 0;
+    window.scrollTo({ top: 0 });
+}
+function aggiornaBadge() {
+    const aperti = risultato ? risultato.righe.filter((r) => r.stato !== "OK" && r.stato !== "ESCLUSO" && !verifiche[r.id]).length : 0;
+    const tidNuovi = tidNonRegistrati().length;
+    const set = (id, n, cls = "err") => { const b = $(`#b-${id}`); b.textContent = n ? String(n) : ""; b.className = `nb ${n ? cls : ""}`; };
+    set("controllo", aperti);
+    set("accrediti", anomalie.length);
+    set("pos", tidNuovi, "warn");
+    set("quadratura", quadrature.filter((q) => q.differenza !== 0).length, "warn");
+}
+// ---------- impostazioni (condivise via db, altrimenti nel browser) ----------
+const CHIAVE_LOCALE = "alpstay-riconciliazione-impostazioni";
+const CHIAVE_DATA = "alpstay-riconciliazione-salvate-il";
+const CHIAVE_VERIFICHE = "alpstay-riconciliazione-verifiche";
+const CHIAVE_PASSWORD = "alpstay-riconciliazione-password";
+const leggiLocale = (k) => { try {
+    return localStorage.getItem(k);
+}
+catch {
+    return null;
+} };
+const scriviLocale = (k, v) => { try {
+    if (v === null)
+        localStorage.removeItem(k);
+    else
+        localStorage.setItem(k, v);
+}
+catch { /* browser senza storage */ } };
+async function caricaImpostazioni() {
+    try {
+        const s = localStorage.getItem(CHIAVE_LOCALE);
+        if (s)
+            imp = migraImpostazioni(JSON.parse(s));
+    }
+    catch { /* browser senza storage */ }
+    if (db) {
+        try {
+            const snap = await db.doc("impostazioni/condivise").get();
+            if (snap.exists)
+                imp = migraImpostazioni(snap.data());
+        }
+        catch { /* resta la copia locale */ }
+        try {
+            const v = await db.collection("verifiche").get();
+            for (const d of v.docs) {
+                const x = d.data();
+                if (x?.id)
+                    verifiche[x.id] = x;
+            }
+        }
+        catch { /* nessuna verifica salvata */ }
+    }
+    else {
+        try {
+            Object.assign(verifiche, JSON.parse(leggiLocale(CHIAVE_VERIFICHE) ?? "{}"));
+        }
+        catch { /* nessuna */ }
+    }
+    impSalvate = structuredClone(imp);
+}
+async function salvaImpostazioni() {
+    const dup = imp.terminali.map((t) => t.tid.trim()).filter((t, i, a) => t && a.indexOf(t) !== i);
+    if (dup.length) {
+        avviso(`Terminale ${dup[0]} registrato due volte: correggi prima di salvare.`, "err");
+        return;
+    }
+    if (imp.terminali.some((t) => !t.tid.trim())) {
+        avviso("C'è un terminale senza TID: compilalo o eliminalo.", "err");
+        return;
+    }
+    imp.terminali.forEach((t) => { t.tid = t.tid.trim(); });
+    const copia = JSON.parse(JSON.stringify(imp));
+    scriviLocale(CHIAVE_LOCALE, JSON.stringify(copia));
+    scriviLocale(CHIAVE_DATA, new Date().toISOString());
+    let condivise = false;
+    if (db) {
+        try {
+            await db.doc("impostazioni/condivise").set(copia);
+            condivise = true;
+        }
+        catch { /* solo locale */ }
+    }
+    impSalvate = structuredClone(imp);
+    segnaModificato(false);
+    avviso(condivise ? "Impostazioni salvate per tutto lo staff." : modo === "github" ? "Impostazioni salvate su questo computer. Per lo staff: Backup → «Pubblica per lo staff»." : "Impostazioni salvate su questo computer.", "ok");
+    ricalcola();
+}
+function segnaModificato(v = true) {
+    modificato = v;
+    $("#barraModifiche").hidden = !v;
+}
+// ---------- caricamento file ----------
+async function leggiTabella(f) {
+    const buf = await f.arrayBuffer();
+    if (/\.(xlsx|xls|xlsm)$/i.test(f.name)) {
+        if (typeof window.XLSX === "undefined")
+            throw new Error("la libreria Excel non è ancora caricata: riprova tra un istante.");
+        return leggiExcel(buf);
+    }
+    if (/\.pdf$/i.test(f.name))
+        throw new Error("PDF non supportato: scarica l'estratto conto in CSV o Excel dall'home banking.");
+    return leggiCsv(decodifica(buf));
+}
+function periodo(xs) {
+    const g = xs.map((x) => x.giorno).sort();
+    return { da: g[0] ?? "", a: g[g.length - 1] ?? "" };
+}
+/** Riconosce il conto bancario o il contratto Hogast dal nome file o dal contenuto. */
+function riconosciAnagrafica(nome, tab, fonte) {
+    const testo = `${nome} ${tab.slice(0, 40).map((r) => r.join(" ")).join(" ")}`.toLowerCase().replace(/\s/g, "");
+    if (fonte === "BANCA") {
+        const attivi = imp.conti.filter((c) => c.attivo);
+        const c = attivi.find((c) => (c.iban && testo.includes(c.iban.toLowerCase().replace(/\s/g, "").slice(-10))) ||
+            c.riconoscimento.split(",").map((p) => p.trim().toLowerCase().replace(/\s/g, "")).some((p) => p && testo.includes(p)));
+        return c?.id ?? (attivi.length === 1 ? attivi[0].id : "");
+    }
+    const attivi = imp.hogast.filter((h) => h.attivo);
+    const h = attivi.find((h) => h.codice && testo.includes(h.codice.toLowerCase().replace(/\s/g, "")));
+    return h?.id ?? (attivi.length === 1 ? attivi[0].id : "");
+}
+const TIPO_HOBEX = { TURNOVER: "Transazioni", SETTLEMENT: "Accrediti dettaglio", SUM: "Accrediti riepilogo" };
+async function caricaFile(lista, fonteScelta) {
+    if (datiDiProva)
+        svuota(true);
+    for (const f of Array.from(lista)) {
+        if (files.some((x) => x.nome === f.name)) {
+            avviso(`${f.name} è già caricato.`, "info");
+            continue;
+        }
+        try {
+            const tab = await leggiTabella(f);
+            const hobex = leggiHobex(tab, f.name);
+            if (hobex) {
+                incassi = unisciHobex(incassi, hobex.incassi);
+                for (const r of hobex.riepiloghi)
+                    if (!riepiloghi.some((x) => x.sepaRef === r.sepaRef && x.circuito === r.circuito && x.tid === r.tid))
+                        riepiloghi.push(r);
+                const p = hobex.tipo === "SUM" ? periodo(hobex.riepiloghi.map((r) => ({ giorno: r.dataBonifico }))) : periodo(hobex.incassi);
+                files.push({ nome: f.name, fonte: "HOBEX", tipo: TIPO_HOBEX[hobex.tipo], righe: hobex.incassi.length + hobex.riepiloghi.length, ...p, avviso: hobex.scartate ? `${hobex.scartate} righe illeggibili` : undefined });
+                continue;
+            }
+            if (fonteScelta === "HOBEX")
+                throw new Error("non sembra un file Hobex (Turnover, Settlement o SUM).");
+            const mappa = proponiMappatura(tab);
+            if (!mappa) {
+                inAttesa = { nome: f.name, fonte: fonteScelta, tab, mappa: { rigaIntestazione: 0, data: 0, importo: 1, avere: -1, descrizione: [2] } };
+                disegnaMappatura();
+                continue;
+            }
+            aggiungiMovimenti(f.name, fonteScelta, tab, mappa);
+        }
+        catch (e) {
+            avviso(`${f.name}: ${e.message}`, "err");
+        }
+    }
+    disegnaFile();
+    ricalcola();
+}
+function aggiungiMovimenti(nome, fonte, tab, mappa) {
+    const m = leggiMovimenti(tab, mappa, fonte, nome);
+    incassi = unisciPerChiave(incassi, m.incassi);
+    assegnazioni[nome] = riconosciAnagrafica(nome, tab, fonte);
+    const avv = [m.scartate ? `${m.scartate} righe senza data/importo` : "", m.uscite ? `${m.uscite} uscite ignorate` : ""].filter(Boolean).join(", ");
+    files.push({ nome, fonte, tipo: "Movimenti in entrata", righe: m.incassi.length, ...periodo(m.incassi), avviso: avv || undefined });
+}
+function rimuoviFile(nome) {
+    const i = files.findIndex((f) => f.nome === nome);
+    if (i < 0)
+        return;
+    files.splice(i, 1);
+    incassi = incassi.filter((x) => x.file !== nome);
+    riepiloghi = riepiloghi.filter((x) => x.file !== nome);
+    delete assegnazioni[nome];
+    disegnaFile();
+    ricalcola();
+}
+function disegnaMappatura() {
+    const box = $("#mappatura");
+    if (!inAttesa) {
+        box.hidden = true;
+        box.innerHTML = "";
+        return;
+    }
+    const { tab, mappa, nome } = inAttesa;
+    const intest = tab[mappa.rigaIntestazione] ?? [];
+    const opzioni = (sel, vuota = false) => (vuota ? `<option value="-1">—</option>` : "") + intest.map((h, i) => `<option value="${i}" ${i === sel ? "selected" : ""}>${esc(h || `Colonna ${i + 1}`)}</option>`).join("");
+    const anteprima = tab.slice(mappa.rigaIntestazione, mappa.rigaIntestazione + 5).map((r) => `<tr>${r.slice(0, 8).map((c) => `<td>${esc(c instanceof Date ? c.toLocaleDateString("it-IT") : c)}</td>`).join("")}</tr>`).join("");
+    box.hidden = false;
+    box.innerHTML = `
+    <h3>Indica le colonne di «${esc(nome)}»</h3>
+    <ol class="passi-mini"><li>Controlla nell'anteprima qual è la riga con le intestazioni e scrivi il suo numero.</li><li>Scegli la colonna della data e quella dell'importo (o, se la banca separa entrate e uscite, la colonna delle entrate).</li><li>Scegli la colonna con la causale: serve per riconoscere il nome dell'ospite.</li></ol>
+    <div class="campi">
+      <label>Riga intestazioni<input type="number" id="mRiga" min="1" value="${mappa.rigaIntestazione + 1}"></label>
+      <label>Data<select id="mData">${opzioni(mappa.data)}</select></label>
+      <label>Importo<select id="mImp">${opzioni(mappa.importo, true)}</select></label>
+      <label>oppure Entrate / Avere<select id="mAvere">${opzioni(mappa.avere, true)}</select></label>
+      <label>Causale<select id="mDesc">${opzioni(mappa.descrizione[0] ?? -1, true)}</select></label>
+    </div>
+    <div class="scroll"><table class="mini">${anteprima}</table></div>
+    <div class="azioni"><button class="primario" id="mOk">Usa queste colonne</button><button id="mNo">Annulla</button></div>`;
+    $("#mRiga").addEventListener("change", (e) => { inAttesa.mappa.rigaIntestazione = Math.max(0, Number(e.target.value) - 1); disegnaMappatura(); });
+    $("#mOk").addEventListener("click", () => {
+        const n = (id) => Number($(id).value);
+        const m = { rigaIntestazione: inAttesa.mappa.rigaIntestazione, data: n("#mData"), importo: n("#mImp"), avere: n("#mAvere"), descrizione: [n("#mDesc")].filter((x) => x > -1) };
+        if (m.importo < 0 && m.avere < 0) {
+            avviso("Scegli la colonna Importo o la colonna Entrate.", "err");
+            return;
+        }
+        aggiungiMovimenti(inAttesa.nome, inAttesa.fonte, inAttesa.tab, m);
+        inAttesa = null;
+        disegnaMappatura();
+        disegnaFile();
+        ricalcola();
+    });
+    $("#mNo").addEventListener("click", () => { inAttesa = null; disegnaMappatura(); });
+}
+function tidNonRegistrati() {
+    return [...new Set(incassi.filter((i) => i.tid && !terminale(imp, i.tid)).map((i) => i.tid))].sort();
+}
+function disegnaFile() {
+    for (const fonte of ["HOBEX", "BANCA", "HOGAST"]) {
+        const l = files.filter((f) => f.fonte === fonte);
+        const sel = (f) => {
+            if (fonte === "HOBEX")
+                return "";
+            const opz = fonte === "BANCA" ? imp.conti.filter((c) => c.attivo).map((c) => [c.id, `${c.nome}${c.banca ? ` – ${c.banca}` : ""}`]) : imp.hogast.filter((h) => h.attivo).map((h) => [h.id, h.nome]);
+            return `<label class="assegna">${fonte === "BANCA" ? "Conto" : "Contratto"}<select data-assegna="${esc(f.nome)}"><option value="">— tutti / non indicato —</option>${opz.map(([v, t]) => `<option value="${esc(v)}" ${assegnazioni[f.nome] === v ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></label>`;
+        };
+        $(`#file-${fonte}`).innerHTML = l.length
+            ? l.map((f) => `<li><div><b>${esc(f.nome)}</b><span>${esc(f.tipo)} · ${f.righe} righe${f.da ? ` · ${fmtG(f.da)}${f.a !== f.da ? `–${fmtG(f.a)}` : ""}` : ""}</span>${f.avviso ? `<em>${esc(f.avviso)}</em>` : ""}${sel(f)}</div><button class="x" data-rimuovi="${esc(f.nome)}" aria-label="Rimuovi ${esc(f.nome)}">×</button></li>`).join("")
+            : `<li class="vuoto">Nessun file</li>`;
+    }
+    document.querySelectorAll("[data-rimuovi]").forEach((b) => b.addEventListener("click", () => rimuoviFile(b.dataset.rimuovi)));
+    document.querySelectorAll("[data-assegna]").forEach((s) => s.addEventListener("change", () => { assegnazioni[s.dataset.assegna] = s.value; ricalcola(); }));
+    const nuovi = tidNonRegistrati();
+    const box = $("#tidAvviso");
+    box.hidden = nuovi.length === 0;
+    box.innerHTML = nuovi.length ? `Nei file ci sono terminali non registrati: <b>${nuovi.map(esc).join(", ")}</b>. <a href="#pos">Registrali in Impostazioni → Terminali POS</a> per sapere a quale struttura appartengono.` : "";
+    aggiornaPeriodo();
+}
+function periodoControllo() {
+    const att = incassiAttivi();
+    if (!att.length)
+        return null;
+    const p = periodo(att);
+    const margine = Math.max(imp.finestraCartaGiorni, att.some((i) => i.fonte !== "HOBEX") ? imp.finestraBonificoGiorni : 0);
+    return { da: spostaGiorno(p.da, -margine), a: spostaGiorno(p.a, margine) };
+}
+function aggiornaPeriodo() {
+    const p = periodoControllo();
+    $("#periodo").textContent = p ? `Slope dal ${fmtG(p.da)} al ${fmtG(p.a)}` : "Carica i file degli incassi";
+    $("#btnSlope").disabled = !p;
+    $("#btnSlope").textContent = pagamenti && !datiDiProva ? "Rileggi Slope" : "Leggi Slope e confronta";
+}
+// ---------- Slope ----------
+async function leggiSlope() {
+    const p = periodoControllo();
+    if (!p) {
+        vai("carica");
+        return;
+    }
+    if (modo === "github") {
+        usaFeedPagamenti(p);
+        return;
+    }
+    if (!mcp) {
+        avviso("Questa copia della pagina non può usare il connettore La Scatola: aprila da claude.ai con il connettore attivo.", "err");
+        return;
+    }
+    const btn = $("#btnSlope");
+    btn.disabled = true;
+    try {
+        const metodi = [...new Set([...imp.metodiCarta, ...imp.metodiBonifico, ...imp.metodiHogast])];
+        const r = await leggiPagamenti(mcp, p.da, p.a, metodi, (m) => { $("#avanzamento").textContent = m; });
+        pagamenti = r.pagamenti;
+        aggiornamentoSlope = r.aggiornamento;
+        datiDiProva = false;
+        $("#avanzamento").textContent = `${r.pagamenti.length} pagamenti Slope · letti alle ${r.aggiornamento.split(", ")[1] ?? r.aggiornamento}`;
+        ricalcola();
+        vai("controllo");
+    }
+    catch (e) {
+        $("#avanzamento").textContent = "";
+        avviso(spiegaErrore(e), "err");
+    }
+    finally {
+        btn.disabled = false;
+        aggiornaPeriodo();
+    }
+}
+// ---------- calcolo ----------
+function ricalcola() {
+    const att = incassiAttivi();
+    risultato = pagamenti ? riconcilia(att, pagamenti, imp, assegnazioni) : null;
+    bonifici = bonificiHobex(att, riepiloghi.filter((r) => (!periodoScelto.da || r.dataBonifico >= periodoScelto.da) && (!periodoScelto.a || r.dataBonifico <= periodoScelto.a)));
+    anomalie = controlliHobex(att, riepiloghi, bonifici, imp);
+    quadrature = risultato && pagamenti ? quadratura(risultato, pagamenti, imp) : [];
+    disegnaControllo();
+    disegnaQuadratura();
+    disegnaAccrediti();
+    aggiornaBadge();
+    aggiornaPeriodo();
+}
+// ---------- pagina Controllo ----------
+const STATI = ["MANCA_SU_SLOPE", "MANCA_INCASSO", "IMPORTO_DIVERSO", "CARTA_SENZA_RISCONTRO", "OK", "ESCLUSO"];
+const CLASSE = { OK: "ok", IMPORTO_DIVERSO: "warn", MANCA_SU_SLOPE: "err", MANCA_INCASSO: "err", CARTA_SENZA_RISCONTRO: "warn", ESCLUSO: "neutro" };
+function righeFiltrate() {
+    if (!risultato)
+        return [];
+    const t = filtro.testo.toLowerCase().trim().replace(",", ".");
+    return risultato.righe.filter((r) => {
+        const problema = r.stato !== "OK" && r.stato !== "ESCLUSO";
+        if (problema && verifiche[r.id] && !filtro.mostraVerificate && !filtro.stati.size)
+            return false;
+        if (filtro.stati.size && !filtro.stati.has(r.stato))
+            return false;
+        if (filtro.fonte && !r.incassi.some((i) => i.fonte === filtro.fonte))
+            return false;
+        if (filtro.struttura && !(r.slope.some((s) => s.propertyId === filtro.struttura) || r.incassi.some((i) => i.propertyId === filtro.struttura)))
+            return false;
+        if (t) {
+            const testo = [...r.incassi.map((i) => `${i.descrizione} ${i.lordo.toFixed(2)} ${i.tid ?? ""}`), ...r.slope.map((s) => `${s.ospite ?? ""} ${s.numeroPrenotazione ?? ""} ${s.importo.toFixed(2)}`)].join(" ").toLowerCase();
+            if (!testo.includes(t))
+                return false;
+        }
+        return true;
+    });
+}
+function disegnaControllo() {
+    const vuoto = $("#controlloVuoto");
+    const pieno = $("#controlloPieno");
+    if (!risultato) {
+        vuoto.hidden = false;
+        pieno.hidden = true;
+        vuoto.innerHTML = incassi.length
+            ? `<h3>File caricati: ora leggi Slope</h3><p>Premi <b>«Leggi Slope e confronta»</b> in alto: la piattaforma scarica da La Scatola i pagamenti del periodo e li confronta al centesimo con gli incassi.</p>`
+            : `<h3>Inizia caricando gli incassi</h3><ol><li>Vai su <a href="#carica">Carica file</a> e carica i CSV Hobex, l'estratto conto e i file Hogast.</li><li>Premi «Leggi Slope e confronta».</li><li>Lavora le righe rosse e ambra seguendo la guida passo per passo.</li></ol><p>Vuoi vedere come funziona? <button id="btnProva2">Prova con dati di esempio</button></p>`;
+        $("#btnProva2")?.addEventListener("click", caricaProva);
+        return;
+    }
+    vuoto.hidden = true;
+    pieno.hidden = false;
+    $("#provaEtichetta").hidden = !datiDiProva;
+    $("#aggiornato").textContent = datiDiProva || !aggiornamentoSlope ? "" : `Slope letto il ${aggiornamentoSlope}`;
+    const aperte_ = (s) => risultato.righe.filter((r) => r.stato === s && (s === "OK" || s === "ESCLUSO" || !verifiche[r.id]));
+    const verificate = risultato.righe.filter((r) => r.stato !== "OK" && r.stato !== "ESCLUSO" && verifiche[r.id]).length;
+    $("#kpi").innerHTML = STATI.map((s) => {
+        const l = aperte_(s);
+        const tot = l.reduce((t, r) => t + (r.incassi.length ? r.incassi.reduce((a, i) => a + i.lordo, 0) : r.slope.reduce((a, p) => a + p.importo, 0)), 0);
+        return `<button class="kpi ${CLASSE[s]} ${filtro.stati.has(s) ? "attivo" : ""}" data-stato="${s}" aria-pressed="${filtro.stati.has(s)}"><span>${ETICHETTE[s]}</span><b>${l.length}</b><small>${euro(tot)}</small></button>`;
+    }).join("");
+    document.querySelectorAll("#kpi .kpi").forEach((b) => b.addEventListener("click", () => {
+        const s = b.dataset.stato;
+        if (filtro.stati.has(s))
+            filtro.stati.delete(s);
+        else
+            filtro.stati.add(s);
+        filtro.limite = 200;
+        disegnaControllo();
+    }));
+    const chk = $("#mostraVerificate");
+    chk.checked = filtro.mostraVerificate;
+    $("#contaVerificate").textContent = String(verificate);
+    const righe = righeFiltrate();
+    const mostrate = righe.slice(0, filtro.limite);
+    $("#tabella").innerHTML = `
+    <table class="stack controllo">
+      <thead><tr><th>Stato</th><th>Fonte</th><th>Data</th><th>Dettaglio</th><th class="num">Incassato</th><th>Struttura</th><th>Prenotazione</th><th>Ospite su Slope</th><th class="num">Su Slope</th><th class="num">Differenza</th><th>Cosa devo fare</th></tr></thead>
+      <tbody>${mostrate.map(rigaHtml).join("") || `<tr><td colspan="11" class="vuoto">Nessuna riga con questi filtri.</td></tr>`}</tbody>
+    </table>
+    ${righe.length > filtro.limite ? `<button id="altre" class="secondario">Mostra altre ${Math.min(200, righe.length - filtro.limite)} righe (di ${righe.length})</button>` : ""}
+    <p class="nota">${risultato.nonControllati.length} pagamenti Slope non controllati (contanti, PayPal o date fuori dai file caricati): sono nel foglio «Slope non controllati» dell'Excel.</p>`;
+    $("#altre")?.addEventListener("click", () => { filtro.limite += 200; disegnaControllo(); });
+    document.querySelectorAll("#tabella tr[data-id]").forEach((tr) => tr.addEventListener("click", (e) => {
+        if (e.target.closest("button, input, a, textarea"))
+            return;
+        const id = tr.dataset.id;
+        if (aperte.has(id))
+            aperte.delete(id);
+        else
+            aperte.add(id);
+        disegnaControllo();
+    }));
+    collegaGuide();
+}
+function rigaHtml(r) {
+    const lordo = r.incassi.reduce((s, i) => s + i.lordo, 0);
+    const slope = r.slope.reduce((s, p) => s + p.importo - p.rimborsato, 0);
+    const prop = r.slope[0]?.propertyId ?? r.incassi[0]?.propertyId;
+    const fonte = r.incassi[0] ? FONTI[r.incassi[0].fonte] : "—";
+    const dettaglio = r.incassi.length
+        ? r.incassi.length === 1 ? r.incassi[0].descrizione : `${r.incassi[0].descrizione.split(" – ")[0]} – ${r.incassi.length} transazioni`
+        : "Nessun incasso trovato";
+    const pren = r.slope.map((p) => (p.numeroPrenotazione ? `#${p.numeroPrenotazione}` : p.orderId ? "" : "senza ordine")).filter(Boolean).join(", ");
+    const ospiti = r.slope.map((p) => p.ospite).filter(Boolean).join(", ");
+    const aperta = aperte.has(r.id);
+    const v = verifiche[r.id];
+    const confronto = r.incassi.length && r.slope.length;
+    let html = `<tr data-id="${r.id}" class="${aperta ? "aperta" : ""} ${v ? "verificata" : ""}" tabindex="0" aria-expanded="${aperta}">
+    <td><span class="badge ${CLASSE[r.stato]}">${ETICHETTE[r.stato]}</span>${v ? `<span class="badge ok spunta">✓ Verificata</span>` : ""}</td>
+    <td>${esc(fonte)}</td><td class="nowrap">${fmtG(dataRiga(r))}</td><td>${esc(dettaglio)}</td>
+    <td class="num">${r.incassi.length ? euro(lordo) : "—"}</td>
+    <td>${prop ? esc(nomeStruttura(prop)) : ""}</td><td>${esc(pren)}</td><td>${esc(ospiti)}</td>
+    <td class="num">${r.slope.length ? euro(slope) : "—"}</td>
+    <td class="num ${confronto && r.differenza !== 0 ? "diff" : ""}">${confronto ? euro(r.differenza) : "—"}</td>
+    <td class="cosa">${esc(r.cosaFare)}</td></tr>`;
+    if (aperta)
+        html += `<tr class="dettaglio"><td colspan="11">${dettaglioHtml(r)}</td></tr>`;
+    return html;
+}
+function dettaglioHtml(r) {
+    const inc = r.incassi.map((i) => {
+        const att = i.accredito ? commissioneAttesa(imp, i) : null;
+        return `<li><b>${FONTI[i.fonte]}</b> · ${fmtG(i.giorno)} ${ora(i.minuti)} · <b>${euro(i.lordo)}</b> · ${esc(i.descrizione)}${i.accredito ? ` · disagio ${euro(i.accredito.disagio)} + commissione ${euro(i.accredito.commissioneTx)} + IVA ${euro(i.accredito.iva)} = netto <b>${euro(i.accredito.netto)}</b>${att !== null ? ` (contratto: ${euro(att)} + IVA)` : ""}, bonifico ${fmtG(i.accredito.dataBonifico)} rif. ${esc(i.accredito.sepaRef)}` : ""} <small>${esc(i.file)}</small></li>`;
+    }).join("");
+    const sl = r.slope.map((p) => `<li><b>Slope</b> · ${fmtG(p.giorno)} ${ora(p.minuti)} · <b>${euro(p.importo)}</b>${p.rimborsato ? ` (rimborsati ${euro(p.rimborsato)})` : ""} · ${p.tipo === "EARNEST" ? "caparra" : p.tipo === "BALANCE" ? "saldo" : esc(p.tipo)} · ${esc(p.metodo)} <small>ID ${esc(p.paymentId)}</small></li>`).join("");
+    let html = `<div class="det"><div><p class="perche"><b>Perché:</b> ${esc(r.motivo)}</p><ul class="voci">${inc}${sl}</ul></div>`;
+    const g = guidaRiga(r, imp, nomeStruttura);
+    if (g) {
+        const fatti = passiFatti[r.id] ?? new Set();
+        const v = verifiche[r.id];
+        html += `<div class="guida"><h4>Guida passo per passo · ${esc(g.titolo)}</h4><ol>${g.passi.map((p, n) => `
+      <li class="${fatti.has(n) ? "fatto" : ""}"><label class="spunta-passo"><input type="checkbox" data-passo="${r.id}:${n}" ${fatti.has(n) ? "checked" : ""}><span>${esc(p.testo)}</span></label>${azioneHtml(r.id, n, p.azione)}</li>`).join("")}
+    </ol>
+    <div class="verifica">${v
+            ? `<p><b>✓ Verificata il ${esc(v.data)}</b>${v.nota ? ` — ${esc(v.nota)}` : ""}</p><button data-annulla-verifica="${r.id}">Riapri</button>`
+            : `<label>Nota (cosa hai fatto o perché è corretto)<textarea data-nota="${r.id}" rows="2" placeholder="Es. pagamento online dal booking engine, nessuna correzione"></textarea></label><button class="primario" data-verifica="${r.id}">Segna come verificata</button>`}</div></div>`;
+    }
+    return html + "</div>";
+}
+function azioneHtml(id, n, a) {
+    if (!a)
+        return "";
+    const k = `${id}:${n}`;
+    switch (a.tipo) {
+        case "cercaSaldo": return `<div class="az"><button data-cerca="${k}" data-importo="${a.importo}" data-prop="${a.propertyId ?? ""}">Cerca saldi aperti di ${euro(a.importo)}</button><div class="cand" id="cand-${k.replace(":", "-")}">${candidati[k] ?? ""}</div></div>`;
+        case "vai": return `<div class="az"><a class="btn" href="#${a.hash}">${esc(a.etichetta)}</a></div>`;
+        case "aggiungiTerminale": return `<div class="az"><button data-nuovo-tid="${esc(a.tid)}">Registra il terminale ${esc(a.tid)}</button></div>`;
+        case "escludiParola": {
+            const comuni = new Set(["bonifico", "bonifici", "sepa", "gutschrift", "accredito", "ueberweisung", "überweisung", "credit", "transfer", "dall", "dalla", "favore", "ordinante", "causale", "zahlung"]);
+            const parola = a.testo.split(/[\s·:;,]+/).find((w) => w.length > 3 && /[a-z]/i.test(w) && !comuni.has(w.toLowerCase())) ?? "";
+            return `<div class="az riga-az"><input data-parola="${k}" value="${esc(parola.toLowerCase())}" aria-label="Parola da escludere"><button data-escludi="${k}">Escludi questa parola</button></div>`;
+        }
+        case "rileggi": return `<div class="az"><button data-rileggi>Rileggi Slope</button></div>`;
+    }
+}
+function collegaGuide() {
+    document.querySelectorAll("[data-passo]").forEach((c) => c.addEventListener("change", () => {
+        const [id, n] = c.dataset.passo.split(":");
+        (passiFatti[id] ??= new Set()).has(Number(n)) ? passiFatti[id].delete(Number(n)) : passiFatti[id].add(Number(n));
+        c.closest("li")?.classList.toggle("fatto", c.checked);
+    }));
+    document.querySelectorAll("[data-cerca]").forEach((b) => b.addEventListener("click", () => cercaCandidati(b)));
+    document.querySelectorAll("[data-nuovo-tid]").forEach((b) => b.addEventListener("click", () => nuovoTerminale(b.dataset.nuovoTid)));
+    document.querySelectorAll("[data-rileggi]").forEach((b) => b.addEventListener("click", leggiSlope));
+    document.querySelectorAll("[data-escludi]").forEach((b) => b.addEventListener("click", async () => {
+        const v = (document.querySelector(`[data-parola="${b.dataset.escludi}"]`)?.value ?? "").trim().toLowerCase();
+        if (!v)
+            return;
+        if (!imp.paroleEscluse.includes(v))
+            imp.paroleEscluse.push(v);
+        await salvaImpostazioni();
+        disegnaImpostazioni();
+    }));
+    document.querySelectorAll("[data-verifica]").forEach((b) => b.addEventListener("click", () => {
+        const id = b.dataset.verifica;
+        const nota = (document.querySelector(`[data-nota="${id}"]`)?.value ?? "").trim();
+        salvaVerifica({ id, nota, data: oggi() });
+    }));
+    document.querySelectorAll("[data-annulla-verifica]").forEach((b) => b.addEventListener("click", () => salvaVerifica(null, b.dataset.annullaVerifica)));
+}
+async function salvaVerifica(v, idDaRimuovere) {
+    const id = v?.id ?? idDaRimuovere;
+    if (v)
+        verifiche[id] = v;
+    else
+        delete verifiche[id];
+    if (db) {
+        try {
+            if (v)
+                await db.doc(`verifiche/${id}`).set(v);
+            else
+                await db.doc(`verifiche/${id}`).delete();
+        }
+        catch {
+            avviso("Verifica registrata solo in questa finestra (salvataggio condiviso non riuscito).", "info");
+        }
+    }
+    else
+        scriviLocale(CHIAVE_VERIFICHE, JSON.stringify(verifiche));
+    disegnaControllo();
+    aggiornaBadge();
+}
+async function cercaCandidati(b) {
+    const k = b.dataset.cerca;
+    const box = document.getElementById(`cand-${k.replace(":", "-")}`);
+    if (modo === "github") {
+        box.innerHTML = candidati[k] = htmlCandidati(saldiDaFeed(Number(b.dataset.importo), b.dataset.prop || undefined), feedPag !== null);
+        return;
+    }
+    if (!mcp) {
+        box.textContent = "Serve il connettore La Scatola (apri la pagina da claude.ai).";
+        return;
+    }
+    b.disabled = true;
+    box.textContent = "Cerco su La Scatola…";
+    try {
+        const l = await cercaSaldiAperti(mcp, Number(b.dataset.importo), b.dataset.prop || undefined);
+        candidati[k] = htmlCandidati(l, true);
+        box.innerHTML = candidati[k];
+    }
+    catch (e) {
+        box.textContent = spiegaErrore(e);
+    }
+    finally {
+        b.disabled = false;
+    }
+}
+function htmlCandidati(l, datiPresenti) {
+    if (!datiPresenti)
+        return "<p>Dati Slope non disponibili: sblocca i dati con la password.</p>";
+    return l.length
+        ? `<p>${l.length === 1 ? "Una prenotazione ha" : `${l.length} prenotazioni hanno`} un saldo aperto di esattamente questo importo:</p><ul>${l.map((o) => `<li><b>#${esc(o.numero)}</b> · ${esc(o.ospite ?? "ospite non indicato")} · ${esc(nomeStruttura(o.propertyId))}${o.arrivo ? ` · ${fmtG(o.arrivo)}–${fmtG(o.partenza ?? "")}` : ""} · saldo ${euro(o.saldo)} su ${euro(o.totale)}</li>`).join("")}</ul><p class="nota">Apri la prenotazione su Slope e registra lì il pagamento.</p>`
+        : `<p>Nessuna prenotazione ha un saldo aperto di esattamente questo importo: passa al punto successivo.</p>`;
+}
+function saldiDaFeed(importo, propertyId) {
+    return (feedPag?.saldi ?? []).filter((x) => Math.abs(x.saldo - importo) < 0.005 && (!propertyId || x.propertyId === propertyId)).slice(0, 50);
+}
+// ---------- GitHub: file cifrati del repository ----------
+async function scaricaFeed(nome, tipo) {
+    try {
+        const r = await fetch(`${nome}?t=${Date.now()}`, { cache: "no-store" });
+        if (r.status === 404)
+            return null;
+        if (!r.ok)
+            throw new Error(`HTTP ${r.status}`);
+        return valida(await r.json(), tipo);
+    }
+    catch (e) {
+        avviso(`${nome}: ${e.message}`, "err");
+        return null;
+    }
+}
+const quando = (iso) => new Date(iso).toLocaleString("it-IT", { timeZone: "Europe/Rome", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+const oreFa = (iso) => (Date.now() - Date.parse(iso)) / 3600000;
+async function avviaGithub() {
+    [metaPag, metaHobex, metaImp] = await Promise.all([
+        scaricaFeed("pagamenti.json", "pagamenti"),
+        scaricaFeed("hobex.json", "hobex"),
+        scaricaFeed("impostazioni.json", "impostazioni"),
+    ]);
+    const pill = $("#stato-scatola");
+    if (!metaPag && !metaHobex && !metaImp) {
+        pill.textContent = "Nessun dato automatico: carica i file a mano";
+        pill.className = "pill warn";
+        return;
+    }
+    const salvata = leggiLocale(CHIAVE_PASSWORD);
+    if (salvata && await sblocca(salvata, true))
+        return;
+    mostraSblocco(true);
+}
+function mostraSblocco(v, errore = "") {
+    const box = $("#sblocco");
+    box.hidden = !v;
+    if (!v)
+        return;
+    const righe = [
+        metaPag ? `Pagamenti Slope aggiornati il ${quando(metaPag.generated_at)} (${metaPag.counts.pagamenti} pagamenti)` : "Pagamenti Slope: file non ancora pubblicato",
+        metaHobex ? `File Hobex dal server SFTP: ${metaHobex.files}, aggiornati il ${quando(metaHobex.generated_at)}` : "Hobex SFTP: file non ancora pubblicato",
+    ];
+    $("#sbloccoInfo").innerHTML = righe.map((r) => `<li>${esc(r)}</li>`).join("");
+    $("#sbloccoErrore").textContent = errore;
+    $("#pwd").focus();
+}
+async function sblocca(pwd, silenzioso = false) {
+    const btn = $("#btnSblocca");
+    btn.disabled = true;
+    $("#sbloccoErrore").textContent = silenzioso ? "" : "Controllo la password…";
+    try {
+        const [pag, hob, impR] = await Promise.all([
+            metaPag ? decifra(metaPag.enc, pwd, aad("pagamenti")) : null,
+            metaHobex ? decifra(metaHobex.enc, pwd, aad("hobex")) : null,
+            metaImp ? decifra(metaImp.enc, pwd, aad("impostazioni")) : null,
+        ]);
+        password = pwd;
+        if ($("#ricorda").checked || silenzioso)
+            scriviLocale(CHIAVE_PASSWORD, pwd);
+        feedPag = pag;
+        if (impR && metaImp) {
+            const locale = leggiLocale(CHIAVE_DATA);
+            if (!locale || locale < metaImp.saved_at) {
+                imp = migraImpostazioni(impR.impostazioni);
+                impSalvate = structuredClone(imp);
+                scriviLocale(CHIAVE_LOCALE, JSON.stringify(imp));
+                scriviLocale(CHIAVE_DATA, metaImp.saved_at);
+            }
+            for (const [k, v] of Object.entries(impR.verifiche ?? {}))
+                if (!verifiche[k])
+                    verifiche[k] = v;
+        }
+        if (hob)
+            caricaHobexAutomatico(hob);
+        mostraSblocco(false);
+        const pill = $("#stato-scatola");
+        if (metaPag) {
+            const vecchio = oreFa(metaPag.generated_at) > 3;
+            pill.textContent = `Slope aggiornato il ${quando(metaPag.generated_at)}${vecchio ? " · dati vecchi" : ""}`;
+            pill.className = vecchio ? "pill warn" : "pill ok";
+        }
+        else {
+            pill.textContent = "Pagamenti Slope non ancora pubblicati";
+            pill.className = "pill warn";
+        }
+        disegnaImpostazioni();
+        if (feedPag && incassi.length) {
+            const p = periodoControllo();
+            if (p)
+                usaFeedPagamenti(p, true);
+        }
+        else
+            ricalcola();
+        mostraPagina();
+        return true;
+    }
+    catch (e) {
+        if (e instanceof PasswordErrata) {
+            scriviLocale(CHIAVE_PASSWORD, null);
+            if (!silenzioso)
+                $("#sbloccoErrore").textContent = "Password errata.";
+        }
+        else
+            $("#sbloccoErrore").textContent = `Errore: ${e.message}`;
+        return false;
+    }
+    finally {
+        btn.disabled = false;
+    }
+}
+function caricaHobexAutomatico(c) {
+    for (const f of c.files) {
+        if (files.some((x) => x.nome === f.nome))
+            continue;
+        const e = leggiHobex(leggiCsv(f.testo), f.nome);
+        if (!e)
+            continue;
+        incassi = unisciHobex(incassi, e.incassi);
+        for (const r of e.riepiloghi)
+            if (!riepiloghi.some((x) => x.sepaRef === r.sepaRef && x.circuito === r.circuito && x.tid === r.tid))
+                riepiloghi.push(r);
+        files.push({ nome: f.nome, fonte: "HOBEX", tipo: `${TIPO_HOBEX[e.tipo]} · SFTP automatico`, righe: e.incassi.length + e.riepiloghi.length, ...(e.tipo === "SUM" ? periodo(e.riepiloghi.map((r) => ({ giorno: r.dataBonifico }))) : periodo(e.incassi)) });
+    }
+    if (!periodoScelto.da && incassi.length) {
+        const ultimo = periodo(incassi).a;
+        periodoScelto.da = spostaGiorno(ultimo, -6);
+        periodoScelto.a = ultimo;
+        $("#pDa").value = periodoScelto.da;
+        $("#pA").value = periodoScelto.a;
+    }
+    disegnaFile();
+}
+function usaFeedPagamenti(p, silenzioso = false) {
+    if (!feedPag || !metaPag) {
+        avviso(metaPag ? "Sblocca prima i dati con la password." : "Il file dei pagamenti Slope (pagamenti.json) non è ancora pubblicato nel repository: vedi tools/AGGIORNA.md.", "err");
+        if (metaPag)
+            mostraSblocco(true);
+        return;
+    }
+    pagamenti = feedPag.pagamenti.filter((x) => x.giorno >= p.da && x.giorno <= p.a);
+    aggiornamentoSlope = quando(metaPag.generated_at);
+    datiDiProva = false;
+    const fuori = p.da < metaPag.from || p.a > metaPag.to;
+    $("#avanzamento").textContent = `${pagamenti.length} pagamenti Slope del periodo`;
+    if (fuori && !silenzioso)
+        avviso(`Il file Slope copre dal ${fmtG(metaPag.from)} al ${fmtG(metaPag.to)}: fuori da queste date i pagamenti non ci sono e il controllo può segnalare righe false.`, "info");
+    ricalcola();
+    if (!silenzioso)
+        vai("controllo");
+}
+/** Salva un file: capability downloads su claude.ai, link di download normale su GitHub. */
+async function salvaFile(nome, dati) {
+    if (downloads) {
+        try {
+            await downloads.save({ filename: nome, data: dati });
+            avviso("File pronto.", "ok");
+        }
+        catch (e) {
+            const c = e.code;
+            if (c !== "declined")
+                avviso(c === "rate_limited" ? "Un download è già in corso: riprova tra poco." : "Download non riuscito.", "err");
+        }
+        return;
+    }
+    if (modo === "claude") {
+        avviso("Il download non è disponibile in questa vista.", "err");
+        return;
+    }
+    const url = URL.createObjectURL(dati instanceof Blob ? dati : new Blob([dati]));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = nome;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+async function pubblicaImpostazioni() {
+    if (modified()) {
+        avviso("Prima salva le impostazioni.", "err");
+        return;
+    }
+    const pwd = password ?? ($("#pwdPubblica").value || null);
+    if (!pwd) {
+        avviso("Scrivi la password dei dati per cifrare il file.", "err");
+        return;
+    }
+    const saved_at = leggiLocale(CHIAVE_DATA) ?? new Date().toISOString();
+    const contenuto = { impostazioni: impSalvate, verifiche };
+    const file = { format: 1, app: APP, tipo: "impostazioni", generated_at: new Date().toISOString(), saved_at, enc: await cifra(contenuto, pwd, aad("impostazioni")) };
+    await salvaFile("impostazioni.json", new Blob([JSON.stringify(file)]));
+}
+const modified = () => modificato;
+// ---------- pagina Quadratura ----------
+function disegnaQuadratura() {
+    const box = $("#quadraturaTab");
+    if (!quadrature.length) {
+        box.innerHTML = `<p class="vuoto">Serve almeno un file Hobex con terminali assegnati alle strutture e la lettura di Slope.</p>`;
+        return;
+    }
+    const tot = quadrature.reduce((a, q) => ({ p: a.p + Math.round(q.posLordo * 100), s: a.s + Math.round(q.slopeCarta * 100) }), { p: 0, s: 0 });
+    box.innerHTML = `<div class="scroll"><table class="bon quad">
+    <thead><tr><th>Data</th><th>Struttura</th><th class="num">Tx POS</th><th class="num">Lordo POS</th><th class="num">Pag. carta Slope</th><th class="num">Carta su Slope</th><th class="num">Differenza</th><th>Esito</th></tr></thead>
+    <tbody>${quadrature.map((q) => `<tr><td class="nowrap">${fmtG(q.giorno)}</td><td>${esc(nomeStruttura(q.propertyId))}</td><td class="num">${q.posTx}</td><td class="num">${euro(q.posLordo)}</td><td class="num">${q.slopeTx}</td><td class="num">${euro(q.slopeCarta)}</td><td class="num ${q.differenza ? "diff" : ""}"><b>${euro(q.differenza)}</b></td>
+      <td>${q.differenza === 0 ? `<span class="badge ok">Quadra al centesimo</span>` : `<button class="link" data-giorno="${q.giorno}" data-prop="${q.propertyId}">${q.aperte} righe da sistemare →</button>`}</td></tr>`).join("")}</tbody>
+    <tfoot><tr><td colspan="3">Totale periodo</td><td class="num">${euro(tot.p / 100)}</td><td></td><td class="num">${euro(tot.s / 100)}</td><td class="num"><b>${euro((tot.p - tot.s) / 100)}</b></td><td></td></tr></tfoot>
+  </table></div>`;
+    box.querySelectorAll("[data-giorno]").forEach((b) => b.addEventListener("click", () => {
+        filtro.stati.clear();
+        filtro.struttura = b.dataset.prop;
+        filtro.testo = "";
+        $("#fStruttura").value = filtro.struttura;
+        $("#cerca").value = "";
+        filtro.stati = new Set(["MANCA_SU_SLOPE", "IMPORTO_DIVERSO", "CARTA_SENZA_RISCONTRO"]);
+        vai("controllo");
+        disegnaControllo();
+    }));
+}
+// ---------- pagina Accrediti ----------
+function disegnaAccrediti() {
+    const box = $("#bonifici");
+    if (!bonifici.length)
+        box.innerHTML = `<p class="vuoto">Carica i file Settlement di Hobex per vedere lordo, commissioni e netto bonificato.</p>`;
+    else {
+        const t = bonifici.reduce((a, b) => ({ l: a.l + b.lordo, d: a.d + b.disagio, f: a.f + b.commissioneTx, i: a.i + b.iva, n: a.n + b.netto }), { l: 0, d: 0, f: 0, i: 0, n: 0 });
+        box.innerHTML = `<div class="scroll"><table class="bon">
+      <thead><tr><th>Data bonifico</th><th>Riferimento SEPA</th><th class="num">Tx</th><th class="num">Lordo</th><th class="num">Disagio</th><th class="num">Comm. tx</th><th class="num">IVA</th><th class="num">Netto</th><th>File SUM</th><th>In banca</th></tr></thead>
+      <tbody>${bonifici.map((b) => {
+            const sum = b.nettoSum === null ? `<span class="badge neutro">Non caricato</span>` : Math.abs(b.nettoSum - b.netto) < 0.005 ? `<span class="badge ok">Coincide</span>` : `<span class="badge err">${euro(b.nettoSum)}</span>`;
+            const banca = b.inBanca ? (b.differenzaBanca === 0 ? `<span class="badge ok">${fmtG(b.inBanca.giorno)} · al centesimo</span>` : `<span class="badge err">${euro(b.inBanca.lordo)} (${euro(b.differenzaBanca ?? 0)})</span>`) : b.bancaCaricata ? `<span class="badge err">Non trovato</span>` : `<span class="badge neutro">Estratto non caricato</span>`;
+            return `<tr><td class="nowrap">${fmtG(b.dataBonifico)}</td><td><code>${esc(b.sepaRef)}</code></td><td class="num">${b.numeroTx}</td><td class="num">${euro(b.lordo)}</td><td class="num">${euro(b.disagio)}</td><td class="num">${euro(b.commissioneTx)}</td><td class="num">${euro(b.iva)}</td><td class="num"><b>${euro(b.netto)}</b></td><td>${sum}</td><td>${banca}</td></tr>`;
+        }).join("")}</tbody>
+      <tfoot><tr><td colspan="3">Totale</td><td class="num">${euro(t.l)}</td><td class="num">${euro(t.d)}</td><td class="num">${euro(t.f)}</td><td class="num">${euro(t.i)}</td><td class="num"><b>${euro(t.n)}</b></td><td colspan="2">${t.l ? `Costo effettivo ${((t.d + t.f + t.i) / t.l * 100).toLocaleString("it-IT", { maximumFractionDigits: 2 })}% del lordo` : ""}</td></tr></tfoot>
+    </table></div>`;
+    }
+    const an = $("#anomalie");
+    const contratto = imp.commissioni.some((c) => c.disagioPerc !== null || c.feeFissa !== null);
+    an.innerHTML = (contratto ? "" : `<p class="info">Le commissioni del contratto Hobex non sono impostate: il controllo «trattenuto più del dovuto» è spento. <a href="#commissioni">Inseriscile in Impostazioni → Commissioni</a>.</p>`) +
+        (anomalie.length
+            ? anomalie.map((a) => `<details class="anom"><summary><span class="badge ${a.tipo === "COMMISSIONE" ? "warn" : "err"}">${{ ARITMETICA: "Conto non torna", COMMISSIONE: "Commissione fuori contratto", SUM: "SUM diverso", BANCA: "Banca diversa" }[a.tipo]}</span> <span class="nowrap">${fmtG(a.giorno)}</span> · ${esc(a.riferimento)} · atteso ${euro(a.atteso)}, trovato ${euro(a.trovato)} · <b>${euro(a.differenza)}</b></summary><p>${esc(a.spiegazione)}</p><ol>${a.passi.map((p) => `<li>${esc(p)}</li>`).join("")}</ol></details>`).join("")
+            : bonifici.length ? `<p class="badge ok grande">Tutti i controlli al centesimo sugli accrediti sono superati.</p>` : "");
+}
+function editor(contenitore, righe, col, nuovo, etichettaNuovo) {
+    const box = $(contenitore);
+    const cella = (r, i, c) => {
+        const v = r[c.k];
+        const data = `data-i="${i}" data-k="${c.k}" data-t="${c.tipo}" aria-label="${esc(c.label)}"`;
+        switch (c.tipo) {
+            case "check": return `<input type="checkbox" ${data} ${v ? "checked" : ""}>`;
+            case "select": return `<select ${data}>${(c.opzioni?.() ?? []).map(([val, t]) => `<option value="${esc(val)}" ${String(v ?? "") === val ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>`;
+            case "multi": return `<div class="multi">${(c.opzioni?.() ?? []).map(([val, t]) => `<label><input type="checkbox" ${data} value="${esc(val)}" ${v.includes(val) ? "checked" : ""}>${esc(t)}</label>`).join("")}</div>`;
+            case "number":
+            case "numnull": return `<input type="number" step="any" inputmode="decimal" ${data} value="${v === null || v === undefined ? "" : esc(v)}" placeholder="${esc(c.ph ?? "")}">`;
+            default: return `<input type="text" ${data} value="${esc(v)}" placeholder="${esc(c.ph ?? "")}">`;
+        }
+    };
+    box.innerHTML = `<div class="scroll"><table class="ed stack"><thead><tr>${col.map((c) => `<th style="${c.w ? `width:${c.w}` : ""}">${esc(c.label)}</th>`).join("")}<th></th></tr></thead>
+    <tbody>${righe.map((r, i) => `<tr>${col.map((c) => `<td>${cella(r, i, c)}</td>`).join("")}<td><button class="x" data-del="${i}" aria-label="Elimina riga">×</button></td></tr>`).join("") || `<tr><td colspan="${col.length + 1}" class="vuoto">Nessuna voce registrata.</td></tr>`}</tbody></table></div>
+    <button class="secondario" data-add>+ ${esc(etichettaNuovo)}</button>`;
+    box.querySelectorAll("[data-k]").forEach((el) => el.addEventListener("change", () => {
+        const r = righe[Number(el.dataset.i)];
+        const k = el.dataset.k;
+        switch (el.dataset.t) {
+            case "check":
+                r[k] = el.checked;
+                break;
+            case "multi": {
+                const l = new Set(r[k]);
+                if (el.checked)
+                    l.add(el.value);
+                else
+                    l.delete(el.value);
+                r[k] = [...l];
+                break;
+            }
+            case "number":
+                r[k] = Number(el.value.replace(",", ".")) || 0;
+                break;
+            case "numnull":
+                r[k] = el.value.trim() === "" ? null : Number(el.value.replace(",", "."));
+                break;
+            default: r[k] = el.value;
+        }
+        segnaModificato();
+    }));
+    box.querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", () => { righe.splice(Number(b.dataset.del), 1); segnaModificato(); disegnaImpostazioni(); }));
+    box.querySelector("[data-add]").addEventListener("click", () => { righe.push(nuovo()); segnaModificato(); disegnaImpostazioni(); });
+}
+const opzReparti = () => [["", "— scegli —"], ...imp.reparti.map((r) => [r.id, r.nome])];
+function nuovoTerminale(tid = "") {
+    if (tid && terminale(imp, tid)) {
+        vai("pos");
+        return;
+    }
+    imp.terminali.push({ tid, nome: tid ? `POS ${tid}` : "", repartoId: "", posizione: "", confrontaSlope: true, attivo: true, note: "" });
+    segnaModificato();
+    disegnaImpostazioni();
+    vai("pos");
+    avviso(tid ? `Terminale ${tid} aggiunto: scegli la struttura e premi «Salva impostazioni».` : "Nuovo terminale aggiunto in fondo all'elenco.", "info");
+}
+function disegnaImpostazioni() {
+    editor("#edPos", imp.terminali, [
+        { k: "tid", label: "TID (n° terminale)", tipo: "text", ph: "es. 1234567", w: "130px" },
+        { k: "nome", label: "Nome", tipo: "text", ph: "es. Reception Acadia" },
+        { k: "repartoId", label: "Struttura / reparto", tipo: "select", opzioni: opzReparti },
+        { k: "posizione", label: "Posizione", tipo: "text", ph: "es. banco reception" },
+        { k: "confrontaSlope", label: "Confronta con Slope", tipo: "check" },
+        { k: "attivo", label: "Attivo", tipo: "check" },
+        { k: "note", label: "Note", tipo: "text", ph: "es. n° seriale, contratto" },
+    ], () => ({ tid: "", nome: "", repartoId: "", posizione: "", confrontaSlope: true, attivo: true, note: "" }), "Aggiungi terminale");
+    const nuovi = tidNonRegistrati();
+    $("#tidTrovati").innerHTML = nuovi.length ? `<p>Trovati nei file ma non registrati:</p>${nuovi.map((t) => `<button data-nuovo-tid="${esc(t)}">+ ${esc(t)}</button>`).join(" ")}` : "";
+    document.querySelectorAll("#tidTrovati [data-nuovo-tid]").forEach((b) => b.addEventListener("click", () => nuovoTerminale(b.dataset.nuovoTid)));
+    editor("#edReparti", imp.reparti, [
+        { k: "nome", label: "Nome", tipo: "text" },
+        { k: "tipo", label: "Tipo", tipo: "select", opzioni: () => [["hotel", "Hotel"], ["ristorante", "Ristorante"], ["bar", "Bar"], ["altro", "Altro"]] },
+        { k: "propertyId", label: "Struttura su Slope", tipo: "select", opzioni: () => [["", "— non su Slope —"], ...Object.entries(STRUTTURE_SLOPE)] },
+        { k: "attivo", label: "Attivo", tipo: "check" },
+    ], () => ({ id: nuovoId(), nome: "", tipo: "altro", propertyId: null, attivo: true }), "Aggiungi reparto");
+    document.querySelectorAll("#edReparti select[data-k='propertyId']").forEach((s) => s.addEventListener("change", () => { imp.reparti[Number(s.dataset.i)].propertyId = s.value || null; }));
+    editor("#edConti", imp.conti, [
+        { k: "nome", label: "Nome", tipo: "text", ph: "es. Conto principale" },
+        { k: "banca", label: "Banca", tipo: "text", ph: "es. Raiffeisen" },
+        { k: "iban", label: "IBAN", tipo: "text", ph: "IT.." },
+        { k: "reparti", label: "Riceve pagamenti di", tipo: "multi", opzioni: () => imp.reparti.filter((r) => r.propertyId).map((r) => [r.id, r.nome]) },
+        { k: "riconoscimento", label: "Riconosci il file da", tipo: "text", ph: "parole nel nome file" },
+        { k: "attivo", label: "Attivo", tipo: "check" },
+    ], () => ({ id: nuovoId(), nome: "", banca: "", iban: "", reparti: [], riconoscimento: "", attivo: true }), "Aggiungi conto");
+    editor("#edHogast", imp.hogast, [
+        { k: "nome", label: "Nome", tipo: "text", ph: "es. Zahlknopf Hartmann" },
+        { k: "codice", label: "N° contratto / Kunden-Nr", tipo: "text" },
+        { k: "repartoId", label: "Struttura", tipo: "select", opzioni: opzReparti },
+        { k: "attivo", label: "Attivo", tipo: "check" },
+    ], () => ({ id: nuovoId(), nome: "", codice: "", repartoId: "", attivo: true }), "Aggiungi contratto");
+    editor("#edComm", imp.commissioni, [
+        { k: "circuito", label: "Circuito", tipo: "text" },
+        { k: "alias", label: "Nome nei file Hobex", tipo: "text", ph: "separati da virgola" },
+        { k: "disagioPerc", label: "Disagio %", tipo: "numnull", ph: "es. 0,25", w: "110px" },
+        { k: "feeFissa", label: "Fisso € / tx", tipo: "numnull", ph: "es. 0,10", w: "110px" },
+    ], () => ({ id: nuovoId(), circuito: "", alias: "", disagioPerc: null, feeFissa: null }), "Aggiungi circuito");
+    $("#sCarta").value = String(imp.finestraCartaGiorni);
+    $("#sBonifico").value = String(imp.finestraBonificoGiorni);
+    $("#sDiffE").value = String(imp.tolleranzaDiffEuro);
+    $("#sDiffP").value = String(imp.tolleranzaDiffPerc);
+    $("#sParole").value = imp.paroleEscluse.join(", ");
+    const metodi = (id, sel) => { $(id).innerHTML = METODI_SLOPE.map((m) => `<label><input type="checkbox" value="${m}" ${sel.includes(m) ? "checked" : ""}>${{ CREDIT_CARD: "Carta di credito", BANK_TRANSFER: "Bonifico", PAYPAL: "PayPal", CASH: "Contanti" }[m]}</label>`).join(""); };
+    metodi("#mCarta", imp.metodiCarta);
+    metodi("#mBonifico", imp.metodiBonifico);
+    metodi("#mHogast", imp.metodiHogast);
+    disegnaFile();
+}
+function collegaRegole() {
+    const num = (id, k, min, max) => $(id).addEventListener("change", (e) => { const v = Number(e.target.value.replace(",", ".")); imp[k] = Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : imp[k]; segnaModificato(); });
+    num("#sCarta", "finestraCartaGiorni", 0, 5);
+    num("#sBonifico", "finestraBonificoGiorni", 0, 30);
+    num("#sDiffE", "tolleranzaDiffEuro", 0, 1000);
+    num("#sDiffP", "tolleranzaDiffPerc", 0, 100);
+    $("#sParole").addEventListener("change", (e) => { imp.paroleEscluse = e.target.value.split(",").map((p) => p.trim().toLowerCase()).filter(Boolean); segnaModificato(); });
+    const metodi = (id, k) => $(id).addEventListener("change", () => {
+        imp[k] = [...document.querySelectorAll(`${id} input:checked`)].map((c) => c.value);
+        segnaModificato();
+    });
+    metodi("#mCarta", "metodiCarta");
+    metodi("#mBonifico", "metodiBonifico");
+    metodi("#mHogast", "metodiHogast");
+}
+// ---------- backup ----------
+function collegaBackup() {
+    $("#btnCopiaBackup").addEventListener("click", async () => {
+        try {
+            await navigator.clipboard.writeText(JSON.stringify(impSalvate, null, 2));
+            avviso("Impostazioni copiate negli appunti.", "ok");
+        }
+        catch {
+            $("#backupTesto").value = JSON.stringify(impSalvate, null, 2);
+            avviso("Copia non consentita: il testo è nel riquadro, selezionalo e copialo.", "info");
+        }
+    });
+    $("#btnScaricaBackup").addEventListener("click", async () => {
+        await salvaFile(`impostazioni-riconciliazione-${new Date().toISOString().slice(0, 10)}.json`, new Blob([JSON.stringify(impSalvate, null, 2)]));
+    });
+    $("#btnRipristina").addEventListener("click", () => {
+        try {
+            const t = $("#backupTesto").value.trim();
+            if (!t) {
+                avviso("Incolla prima il testo del backup.", "err");
+                return;
+            }
+            imp = migraImpostazioni(JSON.parse(t));
+            segnaModificato();
+            disegnaImpostazioni();
+            avviso("Backup letto: controlla e premi «Salva impostazioni» per renderlo definitivo.", "info");
+        }
+        catch {
+            avviso("Il testo incollato non è un backup valido.", "err");
+        }
+    });
+    $("#btnPubblica").addEventListener("click", pubblicaImpostazioni);
+    $("#fileBackup").addEventListener("change", async (e) => {
+        const f = e.target.files?.[0];
+        if (f)
+            $("#backupTesto").value = await f.text();
+    });
+}
+// ---------- export ----------
+async function esporta() {
+    if (!risultato) {
+        avviso("Prima leggi Slope e fai il confronto.", "info");
+        return;
+    }
+    if (typeof window.XLSX === "undefined") {
+        avviso("La libreria Excel non è ancora caricata: riprova tra un istante.", "err");
+        return;
+    }
+    const dati = creaExcel(risultato.righe, bonifici, risultato.nonControllati, quadrature, anomalie, nomeStruttura, verifiche);
+    const p = periodo(incassiAttivi());
+    await salvaFile(`Riconciliazione pagamenti ${p.da} ${p.a}.xlsx`, dati);
+}
+// ---------- dati di prova ----------
+function caricaProva() {
+    svuota(true);
+    for (const [nome, csv] of Object.entries(ESEMPIO.hobex)) {
+        const e = leggiHobex(leggiCsv(csv), nome);
+        incassi = unisciHobex(incassi, e.incassi);
+        riepiloghi.push(...e.riepiloghi);
+        files.push({ nome, fonte: "HOBEX", tipo: TIPO_HOBEX[e.tipo], righe: e.incassi.length + e.riepiloghi.length, ...(e.tipo === "SUM" ? periodo(e.riepiloghi.map((r) => ({ giorno: r.dataBonifico }))) : periodo(e.incassi)) });
+    }
+    const tab = leggiCsv(ESEMPIO.banca);
+    aggiungiMovimenti("estratto-conto-prova.csv", "BANCA", tab, proponiMappatura(tab));
+    if (!terminale(imp, "1234567"))
+        imp.terminali.push({ tid: "1234567", nome: "Reception (esempio)", repartoId: "acadia", posizione: "", confrontaSlope: true, attivo: true, note: "terminale dei file di esempio Hobex" });
+    segnaModificato();
+    pagamenti = ESEMPIO.slope;
+    datiDiProva = true;
+    disegnaImpostazioni();
+    ricalcola();
+    vai("controllo");
+    avviso("Dati di prova: file Hobex di esempio, estratto conto e pagamenti Slope inventati. Il terminale di esempio non è salvato finché non premi «Salva».", "info");
+}
+function svuota(silenzioso = false) {
+    incassi = [];
+    riepiloghi = [];
+    files.length = 0;
+    pagamenti = null;
+    datiDiProva = false;
+    aperte.clear();
+    filtro.stati.clear();
+    inAttesa = null;
+    for (const k of Object.keys(assegnazioni))
+        delete assegnazioni[k];
+    if (!silenzioso && modificato) {
+        imp = structuredClone(impSalvate);
+        segnaModificato(false);
+        disegnaImpostazioni();
+    }
+    $("#avanzamento").textContent = "";
+    disegnaMappatura();
+    disegnaFile();
+    ricalcola();
+    if (!silenzioso)
+        avviso("Tutto svuotato.", "info");
+}
+// ---------- avvio ----------
+function collegaEventi() {
+    for (const fonte of ["HOBEX", "BANCA", "HOGAST"]) {
+        const zona = $(`#zona-${fonte}`);
+        const input = zona.querySelector("input[type=file]");
+        input.addEventListener("change", () => { if (input.files?.length)
+            caricaFile(input.files, fonte).then(() => { input.value = ""; }); });
+        zona.addEventListener("dragover", (e) => { e.preventDefault(); zona.classList.add("sopra"); });
+        zona.addEventListener("dragleave", () => zona.classList.remove("sopra"));
+        zona.addEventListener("drop", (e) => { e.preventDefault(); zona.classList.remove("sopra"); if (e.dataTransfer?.files.length)
+            caricaFile(e.dataTransfer.files, fonte); });
+    }
+    $("#btnSlope").addEventListener("click", leggiSlope);
+    $("#btnExcel").addEventListener("click", esporta);
+    $("#btnProva").addEventListener("click", caricaProva);
+    $("#btnSvuota").addEventListener("click", () => svuota());
+    $("#btnSalva").addEventListener("click", salvaImpostazioni);
+    $("#btnAnnullaMod").addEventListener("click", () => { imp = structuredClone(impSalvate); segnaModificato(false); disegnaImpostazioni(); ricalcola(); avviso("Modifiche annullate.", "info"); });
+    $("#cerca").addEventListener("input", (e) => { filtro.testo = e.target.value; filtro.limite = 200; disegnaControllo(); });
+    $("#fStruttura").addEventListener("change", (e) => { filtro.struttura = e.target.value; disegnaControllo(); });
+    $("#fFonte").addEventListener("change", (e) => { filtro.fonte = e.target.value; disegnaControllo(); });
+    $("#mostraVerificate").addEventListener("change", (e) => { filtro.mostraVerificate = e.target.checked; disegnaControllo(); });
+    $("#btnAzzeraFiltri").addEventListener("click", () => { filtro.stati.clear(); filtro.struttura = ""; filtro.fonte = ""; filtro.testo = ""; $("#fStruttura").value = ""; $("#fFonte").value = ""; $("#cerca").value = ""; disegnaControllo(); });
+    $("#fStruttura").innerHTML = `<option value="">Tutte le strutture</option>` + Object.entries(STRUTTURE_SLOPE).map(([id, n]) => `<option value="${id}">${esc(n)}</option>`).join("");
+    document.addEventListener("keydown", (e) => {
+        const tr = e.target.closest?.("tr[data-id]");
+        if (tr && e.target === tr && (e.key === "Enter" || e.key === " ")) {
+            e.preventDefault();
+            tr.click();
+        }
+    });
+    window.addEventListener("hashchange", mostraPagina);
+    window.addEventListener("beforeunload", (e) => { if (modificato)
+        e.preventDefault(); });
+    collegaRegole();
+    collegaBackup();
+    $("#formSblocco").addEventListener("submit", (e) => { e.preventDefault(); const v = $("#pwd").value; if (v)
+        sblocca(v); });
+    $("#btnBlocca").addEventListener("click", () => { scriviLocale(CHIAVE_PASSWORD, null); location.reload(); });
+    const per = () => { periodoScelto.da = $("#pDa").value; periodoScelto.a = $("#pA").value; if (modo === "github" && feedPag) {
+        const p = periodoControllo();
+        if (p) {
+            usaFeedPagamenti(p, true);
+            return;
+        }
+    } pagamenti = modo === "claude" ? pagamenti : null; ricalcola(); };
+    $("#pDa").addEventListener("change", per);
+    $("#pA").addEventListener("change", per);
+}
+async function avvia() {
+    collegaEventi();
+    disegnaImpostazioni();
+    ricalcola();
+    mostraPagina();
+    const rt = window.claude;
+    if (!rt) {
+        modo = "github";
+        document.body.classList.add("github");
+        await caricaImpostazioni();
+        disegnaImpostazioni();
+        await avviaGithub();
+        return;
+    }
+    modo = "claude";
+    const [m, d, b] = await Promise.all([rt.use("mcp"), rt.use("downloads"), rt.use("db")]);
+    mcp = m;
+    downloads = d;
+    db = b;
+    $("#stato-scatola").textContent = mcp ? `${SERVER} collegata` : "La Scatola non disponibile qui";
+    $("#stato-scatola").className = mcp ? "pill ok" : "pill warn";
+    await caricaImpostazioni();
+    disegnaImpostazioni();
+    ricalcola();
+    mostraPagina();
+}
+avvia();
