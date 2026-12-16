@@ -52,11 +52,12 @@ async function pagamenti(argomenti) {
   const pwd = password();
   const files = elencaFile(argomenti, (f) => f.endsWith(".json"));
   const pag = [], saldi = [], contatti = [];
-  let freshness = null;
+  let freshness = null, conteggio = null;
   for (const f of files) {
     const { righe: r, freshness: fr } = righe(f);
     if (!r.length) continue;
     const c = r[0];
+    if ("count_amount" in c) { conteggio = { n: Number(c.count_amount), somma: Number(c.sum_amount) }; continue; }
     if ("payment_id" in c) { pag.push(...r); freshness ??= fr; }
     else if ("open_balance" in c) saldi.push(...r);
     else if ("booker_type" in c || "organization_name" in c) contatti.push(...r);
@@ -66,6 +67,16 @@ async function pagamenti(argomenti) {
 
   const G = oggiRoma();
   const da = spostaGiorno(G, -GIORNI);
+
+  // Completezza al centesimo: le righe lette devono coincidere con il conteggio di La Scatola (passo 1b di AGGIORNA.md).
+  if (!conteggio) fail("manca il file del conteggio (passo 1b di tools/AGGIORNA.md): non pubblico");
+  const D = spostaGiorno(G, -(GIORNI + 1));
+  const unici = new Map();
+  for (const r of pag) if (String(r.date) >= D) unici.set(r.payment_id, r);
+  const sommaLetta = [...unici.values()].reduce((a, r) => a + Math.round(Number(r.amount) * 100), 0);
+  if (unici.size !== conteggio.n || sommaLetta !== Math.round(conteggio.somma * 100)) {
+    fail(`pagamenti incompleti: letti ${unici.size} su ${conteggio.n} (differenza ${((sommaLetta - Math.round(conteggio.somma * 100)) / 100).toFixed(2)} €). Rileggi tutte le pagine seguendo next_cursor`);
+  }
   const numero = new Map(saldi.map((s) => [s.order_id, s.order_number]));
   const nome = new Map();
   const periodo = new Map();
