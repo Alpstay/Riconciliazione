@@ -22,9 +22,18 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 20
+      - name: Configurazione presente?
+        id: cfg
+        env:
+          HOST: ${{ secrets.HOBEX_SFTP_HOST }}
+          PWD_DATI: ${{ secrets.RICONCILIAZIONE_PASSWORD }}
+        run: |
+          if [ -n "$HOST" ] && [ -n "$PWD_DATI" ]; then echo "ok=true" >> "$GITHUB_OUTPUT"; else echo "ok=false" >> "$GITHUB_OUTPUT"; echo "Segreti Hobex non ancora impostati (vedi tools/SFTP.md): niente da fare."; fi
       - name: Installa lftp
+        if: steps.cfg.outputs.ok == 'true'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq lftp >/dev/null
       - name: Scarica da Hobex
+        if: steps.cfg.outputs.ok == 'true'
         env:
           HOBEX_SFTP_HOST: ${{ secrets.HOBEX_SFTP_HOST }}
           HOBEX_SFTP_PORT: ${{ secrets.HOBEX_SFTP_PORT }}
@@ -35,11 +44,12 @@ jobs:
           HOBEX_SFTP_KNOWN_HOSTS: ${{ secrets.HOBEX_SFTP_KNOWN_HOSTS }}
         run: bash tools/hobex-sftp.sh "$RUNNER_TEMP/hobex"
       - name: Cifra hobex.json
+        if: steps.cfg.outputs.ok == 'true'
         env:
           RICONCILIAZIONE_PASSWORD: ${{ secrets.RICONCILIAZIONE_PASSWORD }}
         run: node tools/feed.mjs hobex "$RUNNER_TEMP/hobex"
       - name: Pubblica
-        if: always()
+        if: always() && steps.cfg.outputs.ok == 'true'
         run: bash tools/github-commit.sh "Hobex SFTP $(TZ=Europe/Rome date '+%Y-%m-%d %H:%M')" hobex.json stato-hobex.txt
       - name: Pulizia
         if: always()
