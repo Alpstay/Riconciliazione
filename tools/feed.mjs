@@ -42,7 +42,10 @@ function elencaFile(argomenti, filtro) {
 
 /** Righe di una risposta di La Scatola salvata su file: {data:[…]} così com'è, oppure {vista, rows:[…]}. */
 function righe(file) {
-  const j = JSON.parse(readFileSync(file, "utf8"));
+  let j = JSON.parse(readFileSync(file, "utf8"));
+  // Risposta salvata così com'è dal sistema: [{type:"text", text:"{…json…}"}]
+  if (Array.isArray(j) && j.length && j[0] && typeof j[0].text === "string" && j[0].type === "text") j = JSON.parse(j.map((b) => b.text).join(""));
+  else if (j && Array.isArray(j.content) && j.content[0]?.type === "text") j = JSON.parse(j.content.map((b) => b.text).join(""));
   const r = Array.isArray(j) ? j : Array.isArray(j.rows) ? j.rows : Array.isArray(j.data) ? j.data : null;
   if (!r) fail(`formato inatteso in ${basename(file)}`);
   return { righe: r, freshness: j.freshness ?? null };
