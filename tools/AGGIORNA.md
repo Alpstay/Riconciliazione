@@ -1,6 +1,6 @@
 # Aggiornamento dei pagamenti Slope (La Scatola → pagamenti.json)
 
-Procedura per l'attività pianificata che ogni ora (alle :50, dalle 7:50 alle 19:50) rigenera `pagamenti.json`, il file che la pagina usa per il confronto. Stesso schema di WelcomeHartmann e ColazioniSAS. La **password dei dati** NON è nel repository (è pubblico): viene data nel testo dell'attività pianificata, come variabile `RICONCILIAZIONE_PASSWORD`.
+Procedura per l'attività pianificata che due volte al giorno (6:37 e 11:37) rigenera `pagamenti.json`, il file che la pagina usa per il confronto. Stesso schema di WelcomeHartmann e ColazioniSAS. La **password dei dati** NON è nel repository (è pubblico): viene data nel testo dell'attività pianificata, come variabile `RICONCILIAZIONE_PASSWORD`.
 
 ## Regole
 

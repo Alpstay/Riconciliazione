@@ -679,7 +679,7 @@ async function sblocca(pwd, silenzioso = false) {
         mostraSblocco(false);
         const pill = $("#stato-scatola");
         if (metaPag) {
-            const vecchio = oreFa(metaPag.generated_at) > 3;
+            const vecchio = oreFa(metaPag.generated_at) > 20; // aggiornamento alle 6:37 e 11:37
             pill.textContent = `Slope aggiornato il ${quando(metaPag.generated_at)}${vecchio ? " · dati vecchi" : ""}`;
             pill.className = vecchio ? "pill warn" : "pill ok";
         }
