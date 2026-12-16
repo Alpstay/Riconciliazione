@@ -4,7 +4,8 @@
 import { decodifica, leggiCsv, leggiHobex, leggiMovimenti, proponiMappatura, unisciHobex, unisciPerChiave, spostaGiorno, type Mappatura, type Tabella } from "./parse.js";
 import { bonificiHobex, commissioneAttesa, controlliHobex, dataRiga, fmtG, quadratura, riconcilia, terminale, type AnomaliaHobex, type Assegnazioni, type Bonifico, type Quadratura, type Risultato } from "./match.js";
 import { cercaSaldiAperti, leggiPagamenti, spiegaErrore, SERVER } from "./slope.js";
-import { creaExcel, ETICHETTE, leggiExcel } from "./excel.js";
+import { creaExcel, creaExcelResoconto, ETICHETTE, leggiExcel } from "./excel.js";
+import { calcolaResoconto, type Raggruppa, type Resoconto, type Voci } from "./resoconto.js";
 import { guidaRiga, type AzionePasso } from "./guida.js";
 import { ESEMPIO } from "./esempio.js";
 import { aad, cifra, decifra, PasswordErrata, valida, APP, type ContenutoHobex, type ContenutoImpostazioni, type ContenutoPagamenti, type FeedHobex, type FeedImpostazioni, type FeedPagamenti } from "./feed.js";
@@ -84,7 +85,7 @@ function avviso(msg: string, tipo: "ok" | "err" | "info" = "info"): void {
 }
 
 // ---------- navigazione ----------
-const PAGINE = ["controllo", "quadratura", "carica", "accrediti", "pos", "reparti", "conti", "hogast", "commissioni", "regole", "backup", "guida"];
+const PAGINE = ["controllo", "resoconto", "quadratura", "carica", "accrediti", "pos", "reparti", "conti", "hogast", "commissioni", "regole", "backup", "guida"];
 
 function vai(hash: string): void {
   if (location.hash !== `#${hash}`) location.hash = hash; else mostraPagina();
@@ -440,6 +441,7 @@ function ricalcola(): void {
   disegnaControllo();
   disegnaQuadratura();
   disegnaAccrediti();
+  disegnaResoconto();
   aggiornaBadge();
   aggiornaPeriodo();
 }
@@ -782,6 +784,94 @@ async function pubblicaImpostazioni(): Promise<void> {
 }
 const modified = (): boolean => modificato;
 
+// ---------- pagina Resoconto ----------
+const rsc = { tipo: "mese" as "giorno" | "mese" | "anno" | "periodo", giorno: "", mese: "", anno: "", da: "", a: "" };
+let ultimoResoconto: Resoconto | null = null;
+
+function oggiRoma(): string { return new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Rome" }).format(new Date()); }
+function fineMese(m: string): string { const [y, mm] = m.split("-").map(Number); return `${m}-${String(new Date(Date.UTC(y, mm, 0)).getUTCDate()).padStart(2, "0")}`; }
+
+function periodoResoconto(): { da: string; a: string; r: Raggruppa } | null {
+  switch (rsc.tipo) {
+    case "giorno": return rsc.giorno ? { da: rsc.giorno, a: rsc.giorno, r: "giorno" } : null;
+    case "mese": return rsc.mese ? { da: `${rsc.mese}-01`, a: fineMese(rsc.mese), r: "giorno" } : null;
+    case "anno": return /^\d{4}$/.test(rsc.anno) ? { da: `${rsc.anno}-01-01`, a: `${rsc.anno}-12-31`, r: "mese" } : null;
+    default: {
+      if (!rsc.da || !rsc.a) return null;
+      const [da, a] = rsc.da <= rsc.a ? [rsc.da, rsc.a] : [rsc.a, rsc.da];
+      const giorni = (Date.parse(a) - Date.parse(da)) / 86400000;
+      return { da, a, r: giorni > 62 ? "mese" : "giorno" };
+    }
+  }
+}
+
+function fonteSlopeResoconto(): PagamentoSlope[] {
+  if (datiDiProva) return pagamenti ?? [];
+  return modo === "github" ? (feedPag?.pagamenti ?? []) : (pagamenti ?? []);
+}
+
+function disegnaResoconto(): void {
+  const box = document.getElementById("resocontoCorpo");
+  if (!box) return;
+  document.querySelectorAll<HTMLButtonElement>("[data-rtipo]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.rtipo === rsc.tipo)));
+  document.querySelectorAll<HTMLElement>("[data-rcampo]").forEach((el) => { el.hidden = el.dataset.rcampo !== rsc.tipo; });
+  const p = periodoResoconto();
+  const slope = fonteSlopeResoconto();
+  // copertura dei dati disponibili
+  const rng = (xs: string[]) => { const s2 = [...xs].sort(); return s2.length ? `${fmtG(s2[0])} – ${fmtG(s2[s2.length - 1])}` : "nessun dato"; };
+  const cop = [
+    `POS Hobex: ${rng(incassi.filter((i) => i.fonte === "HOBEX").map((i) => i.giorno))}`,
+    `Banca: ${rng(incassi.filter((i) => i.fonte === "BANCA").map((i) => i.giorno))}`,
+    `Hogast: ${rng(incassi.filter((i) => i.fonte === "HOGAST").map((i) => i.giorno))}`,
+    `Slope: ${modo === "github" && metaPag && feedPag ? `${fmtG(metaPag.from)} – ${fmtG(metaPag.to)}` : rng(slope.map((x) => x.giorno))}`,
+  ];
+  $("#resocontoCopertura").textContent = `Dati disponibili · ${cop.join(" · ")}`;
+  if (!p) { box.innerHTML = `<p class="vuoto">Scegli il periodo.</p>`; ultimoResoconto = null; return; }
+  if (!incassi.length && !slope.length) { box.innerHTML = `<p class="vuoto">Non ci sono ancora dati: sblocca i dati o carica i file in «Carica file».</p>`; ultimoResoconto = null; return; }
+  const r = calcolaResoconto(incassi, slope, imp, assegnazioni, p.da, p.a, p.r, risultato?.righe ?? []);
+  ultimoResoconto = r;
+  const minS = modo === "github" && metaPag ? metaPag.from : [...slope.map((x) => x.giorno)].sort()[0];
+  const avvisi: string[] = [];
+  if (minS && p.da < minS) avvisi.push(`I pagamenti Slope disponibili partono dal ${fmtG(minS)}: prima di quella data la colonna Slope è incompleta.`);
+  const t = r.totale;
+  const kpi = (et: string, v: string, cls = "") => `<div class="rk ${cls}"><span>${esc(et)}</span><b>${v}</b></div>`;
+  const cella = (n: number) => `<td class="num">${euro(n)}</td>`;
+  const riga = (et: string, v: Voci, tag = "td") => `<tr><${tag}>${esc(et)}</${tag}><td class="num">${v.posTx}</td>${cella(v.posLordo)}${cella(v.posCommissioni)}${cella(v.posNetto)}${cella(v.bonifici)}${cella(v.hogast)}<td class="num"><b>${euro(v.incassato)}</b></td>${cella(v.slopeCarta)}${cella(v.slopeBonifico)}<td class="num ${v.differenza ? "diff" : ""}"><b>${euro(v.differenza)}</b></td><td class="num">${v.anomalie || ""}</td></tr>`;
+  const testa = (prima: string) => `<thead><tr><th>${prima}</th><th class="num">Tx POS</th><th class="num">Lordo POS</th><th class="num">Commissioni</th><th class="num">Netto Hobex</th><th class="num">Bonifici</th><th class="num">Hogast</th><th class="num">Incassato</th><th class="num">Carta su Slope</th><th class="num">Bonifico su Slope</th><th class="num">Differenza</th><th class="num">Da sistemare</th></tr></thead>`;
+  box.innerHTML = `
+    ${avvisi.map((a) => `<p class="info">${esc(a)}</p>`).join("")}
+    <div class="rkpi">
+      ${kpi("Incassato", euro(t.incassato))}
+      ${kpi("Commissioni Hobex", euro(t.posCommissioni))}
+      ${kpi("Netto bonificato da Hobex", euro(t.posNetto))}
+      ${kpi("Registrato su Slope", euro(t.slopeCarta + t.slopeBonifico))}
+      ${kpi("Differenza", euro(t.differenza), t.differenza ? "neg" : "pos")}
+      ${kpi("Righe da sistemare", String(t.anomalie), t.anomalie ? "neg" : "pos")}
+    </div>
+    ${t.posFuoriSlope ? `<p class="nota">In più, ${euro(t.posFuoriSlope)} incassati ai POS dei ristoranti (non registrati su Slope, esclusi dal confronto).</p>` : ""}
+    <h2 class="sez">${p.r === "mese" ? "Mese per mese" : "Giorno per giorno"}</h2>
+    <div class="scroll"><table class="bon stack">${testa(p.r === "mese" ? "Mese" : "Giorno")}<tbody>${r.righe.map((x) => riga(x.etichetta, x)).join("") || `<tr><td colspan="12" class="vuoto">Nessun movimento nel periodo.</td></tr>`}</tbody><tfoot>${riga("Totale", t)}</tfoot></table></div>
+    <h2 class="sez">Per struttura</h2>
+    <div class="scroll"><table class="bon stack">${testa("Struttura")}<tbody>${r.perStruttura.map((x) => riga(nomeStruttura(x.propertyId), x)).join("") || `<tr><td colspan="12" class="vuoto">Nessun dato per struttura.</td></tr>`}</tbody></table></div>
+    <p class="nota">Incassato = POS delle strutture su Slope + bonifici degli ospiti + Hogast. Differenza = incassato − (carta + bonifico su Slope): una differenza può essere giusta (pagamenti online o carte virtuali OTA su Slope non passano dal POS). «Da sistemare» conta le righe aperte dell'ultimo controllo.</p>`;
+}
+
+function collegaResoconto(): void {
+  const o = oggiRoma();
+  rsc.giorno = spostaGiorno(o, -1); rsc.mese = o.slice(0, 7); rsc.anno = o.slice(0, 4); rsc.da = `${o.slice(0, 7)}-01`; rsc.a = o;
+  ($("#rGiorno") as HTMLInputElement).value = rsc.giorno; ($("#rMese") as HTMLInputElement).value = rsc.mese;
+  ($("#rAnno") as HTMLInputElement).value = rsc.anno; ($("#rDa") as HTMLInputElement).value = rsc.da; ($("#rA") as HTMLInputElement).value = rsc.a;
+  document.querySelectorAll<HTMLButtonElement>("[data-rtipo]").forEach((b) => b.addEventListener("click", () => { rsc.tipo = b.dataset.rtipo as typeof rsc.tipo; disegnaResoconto(); }));
+  for (const [id, k] of [["#rGiorno", "giorno"], ["#rMese", "mese"], ["#rAnno", "anno"], ["#rDa", "da"], ["#rA", "a"]] as const) {
+    $(id).addEventListener("change", (e) => { rsc[k] = (e.target as HTMLInputElement).value.trim(); disegnaResoconto(); });
+  }
+  $("#btnExcelResoconto").addEventListener("click", async () => {
+    if (!ultimoResoconto) { avviso("Scegli un periodo con dati.", "info"); return; }
+    if (typeof (window as unknown as { XLSX?: unknown }).XLSX === "undefined") { avviso("La libreria Excel non è ancora caricata: riprova tra un istante.", "err"); return; }
+    await salvaFile(`Resoconto pagamenti ${ultimoResoconto.da} ${ultimoResoconto.a}.xlsx`, creaExcelResoconto(ultimoResoconto, nomeStruttura));
+  });
+}
+
 // ---------- pagina Quadratura ----------
 function disegnaQuadratura(): void {
   const box = $("#quadraturaTab");
@@ -1039,6 +1129,7 @@ function collegaEventi(): void {
   window.addEventListener("beforeunload", (e) => { if (modificato) e.preventDefault(); });
   collegaRegole();
   collegaBackup();
+  collegaResoconto();
   $("#formSblocco").addEventListener("submit", (e) => { e.preventDefault(); const v = ($("#pwd") as HTMLInputElement).value; if (v) sblocca(v); });
   $("#btnBlocca").addEventListener("click", () => { scriviLocale(CHIAVE_PASSWORD, null); location.reload(); });
   const per = () => impostaPeriodo(($("#pDa") as HTMLInputElement).value, ($("#pA") as HTMLInputElement).value);

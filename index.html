@@ -53,6 +53,7 @@ nav a:hover{background:var(--soft)}nav a.attivo{background:var(--pine);color:var
   <div class="logo"><b>Alpstay</b><small>BE FREE. STAY TRUE</small></div>
   <div class="gruppo">Controllo</div>
   <a href="#controllo">Controllo pagamenti <span class="nb" id="b-controllo"></span></a>
+  <a href="#resoconto">Resoconto</a>
   <a href="#quadratura">Quadratura giornaliera <span class="nb" id="b-quadratura"></span></a>
   <a href="#accrediti">Accrediti Hobex <span class="nb" id="b-accrediti"></span></a>
   <a href="#carica">Carica file</a>
@@ -159,6 +160,33 @@ main{min-width:0}
     </div>
   </section>
 
+  <style>
+  .rsel{display:flex;flex-wrap:wrap;gap:10px;align-items:end;margin-bottom:10px}
+  .seg{display:inline-flex;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+  .seg button{border:0;border-radius:0;border-inline-end:1px solid var(--line)}.seg button:last-child{border-inline-end:0}
+  .seg button[aria-pressed=true]{background:var(--pine);color:var(--bg);font-weight:700}
+  .rsel label{display:grid;gap:4px;font-size:14px;color:var(--mute)}
+  .rkpi{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));gap:10px;margin:16px 0}
+  .rk{border:1px solid var(--line);border-radius:10px;padding:12px 14px;display:grid;gap:2px}.rk span{font-size:14px;color:var(--mute)}
+  .rk b{font-size:clamp(20px,2.4vw,26px);font-variant-numeric:tabular-nums;white-space:nowrap}.rk.neg b{color:var(--err)}.rk.pos b{color:var(--ok)}
+  #resocontoCopertura{font-size:14px;color:var(--mute);margin:6px 0 0}
+  </style>
+  <section class="pagina" id="p-resoconto" hidden>
+    <h1>Resoconto</h1>
+    <p class="intro">Totali al centesimo per giorno, mese, anno o periodo libero: incassato, commissioni Hobex, netto, registrato su Slope e differenze, anche per struttura.</p>
+    <div class="rsel">
+      <div class="seg" role="group" aria-label="Tipo di resoconto"><button data-rtipo="giorno">Giorno</button><button data-rtipo="mese">Mese</button><button data-rtipo="anno">Anno</button><button data-rtipo="periodo">Da – a</button></div>
+      <label data-rcampo="giorno">Giorno<input type="date" id="rGiorno"></label>
+      <label data-rcampo="mese">Mese<input type="month" id="rMese"></label>
+      <label data-rcampo="anno">Anno<input type="number" id="rAnno" min="2020" max="2100" inputmode="numeric"></label>
+      <label data-rcampo="periodo">Dal<input type="date" id="rDa"></label>
+      <label data-rcampo="periodo">al<input type="date" id="rA"></label>
+      <button id="btnExcelResoconto">Scarica Excel del resoconto</button>
+    </div>
+    <p id="resocontoCopertura"></p>
+    <div id="resocontoCorpo"></div>
+  </section>
+
   <section class="pagina" id="p-quadratura" hidden>
     <h1>Quadratura giornaliera</h1>
     <p class="intro">Per ogni giorno e struttura: totale incassato ai POS Hobex contro totale carte registrato su Slope. La differenza deve essere 0,00 €. Se non lo è, il link apre le righe che la spiegano. Una differenza può essere giusta: i pagamenti online o con carta virtuale OTA sono su Slope ma non passano dal POS.</p>
@@ -202,8 +230,8 @@ main{min-width:0}
   .passo{border:1px solid var(--line);border-inline-start:6px solid var(--c,var(--line));border-radius:12px;background:var(--bg)}
   .passo.ok{--c:var(--ok)}.passo.todo{--c:var(--warn)}.passo.warn{--c:var(--err)}.passo.skip,.passo.opt{--c:var(--line)}
   .passo-testa{display:flex;gap:14px;align-items:center;padding:14px 18px;flex-wrap:wrap}
-  .num{flex:none;width:40px;height:40px;border-radius:50%;display:grid;place-items:center;font-weight:900;font-size:18px;background:var(--soft);color:var(--ink);border:2px solid var(--c,var(--line))}
-  .passo.ok .num{background:var(--ok);color:#fff;border-color:var(--ok)}
+  .npasso{flex:none;width:40px;height:40px;border-radius:50%;display:grid;place-items:center;font-weight:900;font-size:18px;background:var(--soft);color:var(--ink);border:2px solid var(--c,var(--line))}
+  .passo.ok .npasso{background:var(--ok);color:#fff;border-color:var(--ok)}
   .passo-testa h3{font-size:22px;flex:1 1 220px}
   .esito{font-weight:900;font-size:15px;padding:6px 14px;border-radius:999px;white-space:nowrap;color:var(--c);background:var(--cb,var(--neub))}
   .passo.ok .esito{--cb:var(--okb)}.passo.todo .esito{--cb:var(--warnb)}.passo.warn .esito{--cb:var(--errb)}.passo.skip .esito,.passo.opt .esito{color:var(--neu)}
@@ -232,10 +260,10 @@ main{min-width:0}
     <h1>Carica file</h1>
     <p class="intro">Segui i passi in ordine. Ogni passo diventa verde con <b>OK</b> quando è a posto; quando i passi obbligatori sono OK si avvia il controllo.</p>
     <ol class="passi">
-      <li class="passo" id="passo-1"><div class="passo-testa"><span class="num">1</span><h3 id="t-passo-1">Sblocca i dati</h3><span class="esito"></span></div>
+      <li class="passo" id="passo-1"><div class="passo-testa"><span class="npasso">1</span><h3 id="t-passo-1">Sblocca i dati</h3><span class="esito"></span></div>
         <div class="passo-corpo"><p class="dettaglio-esito"></p><div class="riga-btn solo-github"><button id="btnMostraSblocco">Scrivi la password</button></div></div></li>
 
-      <li class="passo" id="passo-2"><div class="passo-testa"><span class="num">2</span><h3>Scegli il periodo da controllare</h3><span class="esito"></span></div>
+      <li class="passo" id="passo-2"><div class="passo-testa"><span class="npasso">2</span><h3>Scegli il periodo da controllare</h3><span class="esito"></span></div>
         <div class="passo-corpo">
           <div class="riga-btn">
             <label>Dal<input type="date" id="pDa"></label>
@@ -245,7 +273,7 @@ main{min-width:0}
           <p class="dettaglio-esito"></p>
         </div></li>
 
-      <li class="passo" id="passo-3"><div class="passo-testa"><span class="num">3</span><h3>Incassi con carta (POS Hobex)</h3><span class="esito"></span></div>
+      <li class="passo" id="passo-3"><div class="passo-testa"><span class="npasso">3</span><h3>Incassi con carta (POS Hobex)</h3><span class="esito"></span></div>
         <div class="passo-corpo">
           <p class="dettaglio-esito"></p>
           <div class="zona" id="zona-HOBEX">
@@ -255,10 +283,10 @@ main{min-width:0}
           </div>
         </div></li>
 
-      <li class="passo" id="passo-4"><div class="passo-testa"><span class="num">4</span><h3>Terminali POS registrati</h3><span class="esito"></span></div>
+      <li class="passo" id="passo-4"><div class="passo-testa"><span class="npasso">4</span><h3>Terminali POS registrati</h3><span class="esito"></span></div>
         <div class="passo-corpo"><p class="dettaglio-esito"></p><p id="tidAvviso" hidden></p></div></li>
 
-      <li class="passo" id="passo-5"><div class="passo-testa"><span class="num">5</span><h3>Bonifici (estratto conto)</h3><span class="esito"></span></div>
+      <li class="passo" id="passo-5"><div class="passo-testa"><span class="npasso">5</span><h3>Bonifici (estratto conto)</h3><span class="esito"></span></div>
         <div class="passo-corpo">
           <p class="dettaglio-esito"></p>
           <div class="zona" id="zona-BANCA">
@@ -270,7 +298,7 @@ main{min-width:0}
           <div class="riga-btn"><button data-salta="5">Salta: oggi non controllo i bonifici</button></div>
         </div></li>
 
-      <li class="passo" id="passo-6"><div class="passo-testa"><span class="num">6</span><h3>Pagamenti Hogast</h3><span class="esito"></span></div>
+      <li class="passo" id="passo-6"><div class="passo-testa"><span class="npasso">6</span><h3>Pagamenti Hogast</h3><span class="esito"></span></div>
         <div class="passo-corpo">
           <p class="dettaglio-esito"></p>
           <div class="zona" id="zona-HOGAST">
@@ -281,10 +309,10 @@ main{min-width:0}
           <div class="riga-btn"><button data-salta="6">Salta: niente Hogast in questo periodo</button></div>
         </div></li>
 
-      <li class="passo" id="passo-7"><div class="passo-testa"><span class="num">7</span><h3>Pagamenti registrati su Slope</h3><span class="esito"></span></div>
+      <li class="passo" id="passo-7"><div class="passo-testa"><span class="npasso">7</span><h3>Pagamenti registrati su Slope</h3><span class="esito"></span></div>
         <div class="passo-corpo"><p class="dettaglio-esito"></p></div></li>
 
-      <li class="passo" id="passo-8"><div class="passo-testa"><span class="num">8</span><h3>Avvia il controllo</h3><span class="esito"></span></div>
+      <li class="passo" id="passo-8"><div class="passo-testa"><span class="npasso">8</span><h3>Avvia il controllo</h3><span class="esito"></span></div>
         <div class="passo-corpo"><p class="dettaglio-esito"></p><div><button class="primario" id="btnAvvia" disabled>Avvia il controllo al centesimo</button></div></div></li>
     </ol>
     <div class="extra"><button id="btnProva">Prova con dati di esempio</button><button id="btnSvuota">Svuota tutto</button></div>

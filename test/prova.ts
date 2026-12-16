@@ -3,6 +3,7 @@
 import { readFileSync } from "node:fs";
 import { decodifica, leggiCsv, leggiHobex, unisciHobex, proponiMappatura, leggiMovimenti, dataOraRoma, importo } from "../src/parse.js";
 import { riconcilia, bonificiHobex, controlliHobex, quadratura } from "../src/match.js";
+import { calcolaResoconto } from "../src/resoconto.js";
 import { IMPOSTAZIONI_DEFAULT, migraImpostazioni, type Incasso, type PagamentoSlope, type RiepilogoHobex } from "../src/types.js";
 
 let errori = 0;
@@ -97,6 +98,13 @@ const imp3 = structuredClone(imp);
 imp3.terminali[0].repartoId = "blue";
 const ris3 = riconcilia(incassi, pagamenti, imp3);
 verifica(ris3.righe.filter((r) => r.stato === "ESCLUSO" && r.incassi[0]?.fonte === "HOBEX").length === 8, "POS del Blue Restaurant: tutte le transazioni escluse");
+
+// resoconto mensile al centesimo
+const rs = calcolaResoconto(incassi, pagamenti, imp, {}, "2024-01-01", "2024-01-31", "giorno", ris.righe);
+verifica(rs.totale.posLordo === 399 && rs.totale.posTx === 8 && rs.totale.posCommissioni === 1.59 && rs.totale.posNetto === 195.71, `resoconto gennaio: POS 399,00 · 8 tx · commissioni 1,59 · netto 195,71 (${rs.totale.posLordo} / ${rs.totale.posTx} / ${rs.totale.posCommissioni} / ${rs.totale.posNetto})`);
+verifica(rs.totale.slopeCarta === 284.6 && rs.totale.slopeBonifico === 1350 && rs.totale.slopeAltro === 20 && rs.righe.length === 3, `Slope carta 284,60, bonifici 1.350,00, contanti 20,00 in gennaio su 3 giorni (${rs.totale.slopeCarta} / ${rs.totale.slopeBonifico} / ${rs.righe.length})`);
+const ra = calcolaResoconto(incassi, pagamenti, imp, {}, "2024-01-01", "2024-12-31", "mese", ris.righe);
+verifica(ra.righe.length === 2 && ra.totale.bonifici === 1635 && ra.totale.incassato === 2034, `resoconto annuale per mese: bonifici ospiti 1.635,00 (payout Hobex escluso), incassato 2.034,00 (${ra.righe.map((r) => r.chiave).join(",")} / ${ra.totale.bonifici} / ${ra.totale.incassato})`);
 
 console.log(errori ? `\n${errori} verifiche fallite` : "\nTutte le verifiche superate");
 process.exit(errori ? 1 : 0);

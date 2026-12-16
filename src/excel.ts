@@ -103,3 +103,18 @@ export function leggiExcel(buf: ArrayBuffer): (string | number | boolean | Date 
   const wb = X.read(buf, { type: "array", cellDates: true });
   return X.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true, defval: null });
 }
+
+/** Excel del resoconto per periodo. */
+export function creaExcelResoconto(r: import("./resoconto.js").Resoconto, nomeStruttura: (id: string) => string): ArrayBuffer {
+  const wb = XLSX.utils.book_new();
+  const intest = ["Tx POS", "Lordo POS (€)", "Commissioni Hobex (€)", "Netto Hobex (€)", "POS non su Slope (€)", "Bonifici ospiti (€)", "Hogast (€)", "Incassato (€)", "Carta su Slope (€)", "Bonifico su Slope (€)", "Differenza (€)", "Righe da sistemare"];
+  const voci = (v: import("./resoconto.js").Voci) => [v.posTx, v.posLordo, v.posCommissioni, v.posNetto, v.posFuoriSlope, v.bonifici, v.hogast, v.incassato, v.slopeCarta, v.slopeBonifico, v.differenza, v.anomalie];
+  const t: unknown[][] = [[r.raggruppa === "anno" ? "Anno" : r.raggruppa === "mese" ? "Mese" : "Giorno", ...intest]];
+  for (const x of r.righe) t.push([x.etichetta, ...voci(x)]);
+  t.push(["Totale", ...voci(r.totale)]);
+  XLSX.utils.book_append_sheet(wb, foglio(t, [16, 8, 13, 19, 15, 18, 17, 11, 13, 16, 18, 13, 16]), "Resoconto");
+  const s: unknown[][] = [["Struttura", ...intest]];
+  for (const x of r.perStruttura) s.push([nomeStruttura(x.propertyId), ...voci(x)]);
+  XLSX.utils.book_append_sheet(wb, foglio(s, [22, 8, 13, 19, 15, 18, 17, 11, 13, 16, 18, 13, 16]), "Per struttura");
+  return XLSX.write(wb, { bookType: "xlsx", type: "array" });
+}
