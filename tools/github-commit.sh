@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Commit e push dei soli file indicati, se cambiati. Se nel frattempo il repository è cambiato,
-# riparte da origin/main rimettendo i file (niente merge). Usato dai workflow in .github/workflows/.
+# riparte da origin/main rimettendo i file (niente merge). Usato dai workflow in .github/workflows/ e dall'attività pianificata (tools/AGGIORNA.md).
 set -euo pipefail
 msg="$1"; shift
 files=()
@@ -8,8 +8,8 @@ for f in "$@"; do [ -f "$f" ] && files+=("$f"); done
 [ ${#files[@]} -eq 0 ] && exit 0
 git add -- "${files[@]}"
 git diff --cached --quiet && exit 0
-git config user.name "github-actions[bot]"
-git config user.email "41898333+github-actions[bot]@users.noreply.github.com"
+git config user.name >/dev/null || git config user.name "github-actions[bot]"
+git config user.email >/dev/null || git config user.email "41898333+github-actions[bot]@users.noreply.github.com"
 tmp=$(mktemp -d)
 cp -- "${files[@]}" "$tmp/"
 for i in 1 2 3 4; do

@@ -16,12 +16,12 @@ Procedura per l'attività pianificata che ogni ora (alle :50, dalle 7:50 alle 19
 
 ## Passi
 
-1. **Pagamenti**: `query_curated_view` su `curated_payment_orders` con filtri `date gte D`, `method in ["CREDIT_CARD","BANK_TRANSFER"]`, `limit 500`; segui `next_cursor` con gli stessi filtri. Ogni pagina in un file dello scratchpad (se il sistema salva la risposta su file perché grande, usa quel file così com'è).
+1. **Pagamenti**: `query_curated_view` su `curated_payment_orders` con filtri `date gte D`, `method in ["CREDIT_CARD","BANK_TRANSFER"]`, `limit 500`; segui `next_cursor` con gli stessi filtri. Ogni pagina in un file di una cartella di lavoro FUORI dal repository (es. /tmp/scatola) (se il sistema salva la risposta su file perché grande, usa quel file così com'è).
 2. **Saldi aperti**: `query_curated_view` su `curated_order_balances` con filtro `open_balance gt 0`, `limit 500`; segui `next_cursor`. Un file per pagina.
 3. **Numeri d'ordine e intestatari**: `node tools/feed.mjs ordini <cartella scratchpad>` stampa righe `ARGOMENTI {…}`: per ognuna chiama `query_curated_view` con esattamente quegli argomenti (viste `curated_order_balances` e `curated_reservation_contacts`, filtro `order_id in […]`) e salva ogni risposta in un file dello scratchpad. Le risposte degli intestatari contengono dati personali: non mostrarle.
 4. **Crea il file**: `RICONCILIAZIONE_PASSWORD=… node tools/feed.mjs pagamenti <cartella scratchpad>`. Deve rispondere `OK pagamenti.json: N pagamenti, M saldi aperti, …`.
 5. **Controllo**: `RICONCILIAZIONE_PASSWORD=… node tools/feed.mjs controlla pagamenti.json` deve rispondere `OK`.
-6. **Pubblica**: `bash tools/github-commit.sh "Pagamenti Slope $(TZ=Europe/Rome date '+%Y-%m-%d %H:%M')" pagamenti.json stato-pagamenti.txt`.
+6. **Pubblica** (dalla cartella del repository): `git config user.name "Alpstay riconciliazione"; git config user.email "272578589+Alpstay@users.noreply.github.com"; bash tools/github-commit.sh "Pagamenti Slope $(TZ=Europe/Rome date '+%Y-%m-%d %H:%M')" pagamenti.json stato-pagamenti.txt`.
 7. **Riepilogo** dell'attività: solo i conteggi stampati dal programma e l'esito della pubblicazione.
 
 ## In futuro: senza attività pianificata
