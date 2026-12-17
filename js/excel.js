@@ -71,7 +71,7 @@ export function creaExcel(righe, bonifici, nonControllati, quadrature, anomalie,
     const nc = [["Data", "Struttura", "Prenotazione", "Ospite", "Importo (€)", "Tipo", "Metodo", "Perché non controllato", "ID pagamento Slope"]];
     for (const p of nonControllati)
         nc.push([fmtG(p.giorno), nomeStruttura(p.propertyId), p.numeroPrenotazione ? `#${p.numeroPrenotazione}` : "", p.ospite ?? "", p.importo, p.tipo, p.metodo,
-            "Metodo o periodo non coperto dai file caricati", p.paymentId]);
+            p.incassato === false ? "Su Slope risulta NON incassato: non è denaro ricevuto" : "Metodo o periodo non coperto dai file caricati", p.paymentId]);
     XLSX.utils.book_append_sheet(wb, foglio(nc, [11, 20, 13, 24, 11, 10, 15, 40, 38]), "Slope non controllati");
     return XLSX.write(wb, { bookType: "xlsx", type: "array" });
 }

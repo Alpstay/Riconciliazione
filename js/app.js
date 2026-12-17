@@ -559,7 +559,7 @@ function disegnaControllo() {
       <tbody>${mostrate.map(rigaHtml).join("") || `<tr><td colspan="11" class="vuoto">Nessuna riga con questi filtri.</td></tr>`}</tbody>
     </table>
     ${righe.length > filtro.limite ? `<button id="altre" class="secondario">Mostra altre ${Math.min(200, righe.length - filtro.limite)} righe (di ${righe.length})</button>` : ""}
-    <p class="nota">${risultato.nonControllati.length} pagamenti Slope non controllati (contanti, PayPal o date fuori dai file caricati): sono nel foglio «Slope non controllati» dell'Excel.</p>`;
+    <p class="nota">${risultato.nonControllati.length} pagamenti Slope non controllati: contanti, PayPal, date fuori dai file caricati${risultato.nonControllati.some((p) => p.incassato === false) ? ` e ${risultato.nonControllati.filter((p) => p.incassato === false).length} pagamenti che su Slope risultano «non incassati» (non sono denaro ricevuto)` : ""}. Sono nel foglio «Slope non controllati» dell'Excel.</p>`;
     $("#altre")?.addEventListener("click", () => { filtro.limite += 200; disegnaControllo(); });
     document.querySelectorAll("#tabella tr[data-id]").forEach((tr) => tr.addEventListener("click", (e) => {
         if (e.target.closest("button, input, a, textarea"))
@@ -581,7 +581,7 @@ function rigaHtml(r) {
     const dettaglio = r.incassi.length
         ? r.incassi.length === 1 ? r.incassi[0].descrizione : `${r.incassi[0].descrizione.split(" – ")[0]} – ${r.incassi.length} transazioni`
         : "Nessun incasso trovato";
-    const pren = r.slope.map((p) => (p.numeroPrenotazione ? `#${p.numeroPrenotazione}` : p.orderId ? "" : "senza ordine")).filter(Boolean).join(", ");
+    const pren = r.slope.map((p) => (p.numeroPrenotazione ? `#${p.numeroPrenotazione}` : p.orderId ? "" : "non collegato a una prenotazione")).filter(Boolean).join(", ");
     const ospiti = r.slope.map((p) => p.ospite).filter(Boolean).join(", ");
     const aperta = aperte.has(r.id);
     const v = verifiche[r.id];
@@ -589,9 +589,9 @@ function rigaHtml(r) {
     let html = `<tr data-id="${r.id}" class="${aperta ? "aperta" : ""} ${v ? "verificata" : ""}" tabindex="0" aria-expanded="${aperta}">
     <td><span class="badge ${CLASSE[r.stato]}">${ETICHETTE[r.stato]}</span>${v ? `<span class="badge ok spunta">✓ Verificata</span>` : ""}</td>
     <td>${esc(fonte)}</td><td class="nowrap">${fmtG(dataRiga(r))}</td><td>${esc(dettaglio)}</td>
-    <td class="num">${r.incassi.length ? euro(lordo) : "—"}</td>
+    <td class="num">${r.incassi.length ? `${euro(lordo)}${r.incassi.length === 1 && r.incassi[0].minuti !== null ? `<br><small class="ora">ore ${ora(r.incassi[0].minuti)}</small>` : ""}` : "—"}</td>
     <td>${prop ? esc(nomeStruttura(prop)) : ""}</td><td>${esc(pren)}</td><td>${esc(ospiti)}</td>
-    <td class="num">${r.slope.length ? euro(slope) : "—"}</td>
+    <td class="num">${r.slope.length ? `${euro(slope)}${r.slope.length === 1 && r.slope[0].minuti !== null ? `<br><small class="ora">${fmtG(r.slope[0].giorno)} ${ora(r.slope[0].minuti)}</small>` : ""}` : "—"}</td>
     <td class="num ${confronto && r.differenza !== 0 ? "diff" : ""}">${confronto ? euro(r.differenza) : "—"}</td>
     <td class="cosa">${esc(r.cosaFare)}</td></tr>`;
     if (aperta)

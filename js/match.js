@@ -120,8 +120,11 @@ function riga(stato, incassi, slope, cosaFare, motivo) {
         motivo,
     };
 }
-export function riconcilia(incassiGrezzi, slopeTutti, imp, assegn = {}) {
+export function riconcilia(incassiGrezzi, slopeRicevuti, imp, assegn = {}) {
     const incassi = arricchisci(incassiGrezzi, imp, assegn);
+    // Pagamenti che su Slope risultano NON incassati non sono denaro ricevuto: non si abbinano mai.
+    const nonIncassati = slopeRicevuti.filter((p) => p.incassato === false);
+    const slopeTutti = slopeRicevuti.filter((p) => p.incassato !== false);
     const righe = [];
     const usatiSlope = new Set();
     const usatiInc = new Set();
@@ -212,7 +215,9 @@ export function riconcilia(incassiGrezzi, slopeTutti, imp, assegn = {}) {
             const limite = Math.min(imp.tolleranzaDiffEuro, (Math.max(i.lordo, netto(s)) * imp.tolleranzaDiffPerc) / 100);
             if (d > limite)
                 continue;
-            const legame = i.fonte === "HOBEX" ? !!i.propertyId && i.giorno === s.giorno : nomeCoincide(i.descrizione, s.ospite);
+            // POS: stessa struttura, stesso giorno e registrazione su Slope entro 90 minuti dalla transazione
+            const vicinoOra = i.minuti !== null && s.minuti !== null && Math.abs(i.minuti - s.minuti) <= 90;
+            const legame = i.fonte === "HOBEX" ? !!i.propertyId && i.giorno === s.giorno && vicinoOra : nomeCoincide(i.descrizione, s.ospite);
             if (legame)
                 vicini.push({ i, s, d });
         }
@@ -224,7 +229,7 @@ export function riconcilia(incassiGrezzi, slopeTutti, imp, assegn = {}) {
         usatiInc.add(i.key);
         usatiSlope.add(s.paymentId);
         const diff = cent(i.lordo - netto(s));
-        righe.push(riga("IMPORTO_DIVERSO", [i], [s], `Differenza di ${euro(Math.abs(diff))}: ${diff > 0 ? "incassato più di quanto registrato" : "incassato meno di quanto registrato"}`, i.fonte === "HOBEX" ? "Stessa struttura e stesso giorno, importo vicino ma non uguale" : "Nome ospite nella causale, importo vicino ma non uguale"));
+        righe.push(riga("IMPORTO_DIVERSO", [i], [s], `Differenza di ${euro(Math.abs(diff))}: ${diff > 0 ? "incassato più di quanto registrato" : "incassato meno di quanto registrato"}`, i.fonte === "HOBEX" ? "Stessa struttura, stesso giorno, registrato entro 90 minuti, importo vicino ma non uguale" : "Nome ospite nella causale, importo vicino ma non uguale"));
     }
     // 4a. Incassi rimasti
     for (const i of incassi) {
@@ -237,7 +242,7 @@ export function riconcilia(incassiGrezzi, slopeTutti, imp, assegn = {}) {
     const coperture = { HOBEX: copertura(incassi, "HOBEX"), BANCA: copertura(incassi, "BANCA"), HOGAST: copertura(incassi, "HOGAST") };
     const dentro = (g, p, margineFine) => !!p && g >= p.da && giorniTra(g, p.a) >= margineFine;
     const struttureHobex = new Set(incassi.filter((i) => i.fonte === "HOBEX" && i.propertyId).map((i) => i.propertyId));
-    const nonControllati = [];
+    const nonControllati = [...nonIncassati];
     for (const s of slopeTutti) {
         if (usatiSlope.has(s.paymentId))
             continue;

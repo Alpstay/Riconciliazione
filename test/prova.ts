@@ -81,6 +81,12 @@ verifica(bon.length === 1 && bon[0].netto === 195.71 && bon[0].nettoSum === 195.
 verifica(bon[0].lordo === 197.3 && bon[0].commissioni === 1.59, `lordo 197,30 commissioni 1,59 (${bon[0].lordo} / ${bon[0].commissioni})`);
 verifica(!!bon[0].inBanca, "bonifico Hobex trovato in banca col riferimento SEPA");
 
+// pagamento Slope "non incassato": mai abbinato
+const conNonIncassato = [...pagamenti, { ...pagamenti[0], paymentId: "nc-1", importo: 110, giorno: "2024-01-28", minuti: 650, incassato: false }];
+const risNC = riconcilia(incassi, conNonIncassato, imp);
+verifica(!risNC.righe.some((r) => r.slope.some((s) => s.paymentId === "nc-1")) && risNC.nonControllati.some((s) => s.paymentId === "nc-1"), "pagamento Slope non incassato escluso dal confronto e messo tra i non controllati");
+verifica(risNC.righe.some((r) => r.stato === "MANCA_SU_SLOPE" && r.incassi[0]?.lordo === 110), "Visa 110 resta «manca su Slope» anche se su Slope c'è un 110 non incassato");
+
 // quadratura al centesimo
 const q = quadratura(ris, pagamenti, imp);
 const q30 = q.find((x) => x.giorno === "2024-01-30")!;

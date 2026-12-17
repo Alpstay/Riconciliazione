@@ -17,7 +17,7 @@ interface Pagina<T> { data: T[]; page?: { next_cursor?: string | null; truncated
 
 interface RigaPagamento {
   payment_id: string; property_id: string; date: string; amount: number; refunded_amount: number | null;
-  type: string; method: string; order_id: string | null;
+  type: string; method: string; order_id: string | null; is_collected?: boolean | null;
 }
 interface RigaSaldo { order_id: string; order_number: number }
 interface RigaContatto { order_id: string; booker_type: string | null; first_name: string | null; last_name: string | null; organization_name: string | null }
@@ -115,6 +115,7 @@ export async function leggiPagamenti(mcp: Mcp, da: Giorno, a: Giorno, metodi: st
       tipo: r.type,
       metodo: r.method,
       orderId: r.order_id,
+      incassato: r.is_collected !== false,
     });
   }
 

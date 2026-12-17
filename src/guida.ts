@@ -34,6 +34,12 @@ function descriviSlope(s: PagamentoSlope, nome: (id: string) => string): string 
   return `${tipoIt(s.tipo)} di ${euro(s.importo)} del ${fmtG(s.giorno)}${ora(s.minuti)} – ${metodoIt(s.metodo)} – ${nome(s.propertyId)}${s.numeroPrenotazione ? `, prenotazione #${s.numeroPrenotazione}` : ""}${s.ospite ? `, ${s.ospite}` : ""}`;
 }
 
+/** Come trovare su Slope un pagamento che non è legato a una prenotazione. */
+function passoTrovaSuSlope(s: PagamentoSlope, nome: (id: string) => string): Passo | null {
+  if (s.orderId) return null;
+  return { testo: `Come trovarlo su Slope: questo pagamento non è collegato a nessuna prenotazione né a un documento fiscale, quindi non compare nella scheda di una prenotazione. Cercalo nell'elenco dei pagamenti di ${nome(s.propertyId)} del ${fmtG(s.giorno)}${ora(s.minuti)}, ${tipoIt(s.tipo)} di ${euro(s.importo)} con ${metodoIt(s.metodo)}. Codice del pagamento: ${s.paymentId.slice(0, 8)}… Di solito è una caparra registrata senza collegarla alla prenotazione: collegala alla prenotazione giusta, così compare anche il nome dell'ospite.` };
+}
+
 export function guidaRiga(r: RigaControllo, imp: Impostazioni, nome: (id: string) => string): Guida | null {
   const i = r.incassi[0];
   const s = r.slope[0];
@@ -68,6 +74,7 @@ export function guidaRiga(r: RigaControllo, imp: Impostazioni, nome: (id: string
       return {
         titolo: `Bonifico di ${euro(s.importo)} non trovato in banca`,
         passi: [
+          ...[passoTrovaSuSlope(s, nome)].filter((x): x is Passo => !!x),
           { testo: `Su Slope risulta: ${descriviSlope(s, nome)}. Nell'estratto conto caricato non c'è un accredito di esattamente ${euro(s.importo - s.rimborsato)} nei ${imp.finestraBonificoGiorni} giorni vicini.` },
           { testo: "Controlla di aver caricato l'estratto del conto giusto e che copra il periodo (un bonifico può arrivare su un altro conto o qualche giorno dopo).", azione: { tipo: "vai", hash: "carica", etichetta: "Vai a Carica file" } },
           { testo: "Cerca nell'estratto un importo simile con lo stesso nome: se l'ospite ha pagato meno (spese bancarie trattenute), la riga comparirà come «Importo diverso» quando il nome è nella causale." },
@@ -99,6 +106,7 @@ export function guidaRiga(r: RigaControllo, imp: Impostazioni, nome: (id: string
       return {
         titolo: `Carta di ${euro(s.importo)} su Slope senza POS`,
         passi: [
+          ...[passoTrovaSuSlope(s, nome)].filter((x): x is Passo => !!x),
           { testo: `Su Slope risulta: ${descriviSlope(s, nome)}. Nei file Hobex di quel giorno non c'è una transazione di esattamente ${euro(s.importo - s.rimborsato)} per questa struttura.` },
           { testo: "Se è stato pagato online (booking engine, link di pagamento) o con carta virtuale dell'OTA, non passa dal POS Hobex: nessuna correzione, segna la riga come verificata." },
           { testo: "Se è stato pagato al POS: controlla che il terminale usato sia registrato e assegnato alla struttura giusta.", azione: { tipo: "vai", hash: "pos", etichetta: "Apri Terminali POS" } },

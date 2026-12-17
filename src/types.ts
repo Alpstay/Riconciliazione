@@ -72,6 +72,8 @@ export interface PagamentoSlope {
   /** CREDIT_CARD | BANK_TRANSFER | PAYPAL | CASH | ... */
   metodo: string;
   orderId: string | null;
+  /** false = su Slope il pagamento risulta NON incassato (is_collected = false): non è denaro ricevuto. */
+  incassato?: boolean;
   numeroPrenotazione?: number;
   ospite?: string;
 }

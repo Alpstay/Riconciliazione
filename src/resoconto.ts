@@ -81,7 +81,7 @@ export function calcolaResoconto(
   da: Giorno, a: Giorno, raggruppa: Raggruppa, righeControllo: RigaControllo[] = [],
 ): Resoconto {
   const incassi = arricchisci(incassiGrezzi.filter((i) => i.giorno >= da && i.giorno <= a), imp, assegn);
-  const pag = pagamenti.filter((p) => p.giorno >= da && p.giorno <= a);
+  const pag = pagamenti.filter((p) => p.giorno >= da && p.giorno <= a && p.incassato !== false);
   const gruppi = new Map<string, Voci>();
   const prendi = (k: string): Voci => { let v = gruppi.get(k); if (!v) { v = vuote(); gruppi.set(k, v); } return v; };
   const totale = vuote();

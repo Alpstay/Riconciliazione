@@ -94,6 +94,7 @@ export async function leggiPagamenti(mcp, da, a, metodi, avanzamento) {
             tipo: r.type,
             metodo: r.method,
             orderId: r.order_id,
+            incassato: r.is_collected !== false,
         });
     }
     const ordini = [...new Set(pagamenti.map((p) => p.orderId).filter((x) => !!x))];

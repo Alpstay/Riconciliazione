@@ -57,7 +57,7 @@ function chiudi(v) {
 }
 export function calcolaResoconto(incassiGrezzi, pagamenti, imp, assegn, da, a, raggruppa, righeControllo = []) {
     const incassi = arricchisci(incassiGrezzi.filter((i) => i.giorno >= da && i.giorno <= a), imp, assegn);
-    const pag = pagamenti.filter((p) => p.giorno >= da && p.giorno <= a);
+    const pag = pagamenti.filter((p) => p.giorno >= da && p.giorno <= a && p.incassato !== false);
     const gruppi = new Map();
     const prendi = (k) => { let v = gruppi.get(k); if (!v) {
         v = vuote();

@@ -102,7 +102,7 @@ async function pagamenti(argomenti) {
     out.push({
       paymentId: r.payment_id, propertyId: r.property_id, giorno: d.giorno, minuti: d.minuti,
       importo: Number(r.amount) || 0, rimborsato: Number(r.refunded_amount) || 0,
-      tipo: r.type, metodo: r.method, orderId: r.order_id ?? null,
+      tipo: r.type, metodo: r.method, orderId: r.order_id ?? null, incassato: r.is_collected !== false,
       ...(r.order_id && numero.has(r.order_id) ? { numeroPrenotazione: numero.get(r.order_id) } : {}),
       ...(r.order_id && nome.has(r.order_id) ? { ospite: nome.get(r.order_id) } : {}),
     });
