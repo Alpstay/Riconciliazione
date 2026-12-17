@@ -3,6 +3,22 @@
 
 export type Fonte = "HOBEX" | "BANCA" | "HOGAST";
 
+/**
+ * Tipo di operazione POS Hobex:
+ * VENDITA = Authorization (transazione incassata) · CAPTURE = Capture (preautorizzazione incassata)
+ * PREAUT = Pre-Auth (importo solo bloccato sulla carta, non incassato) · PREAUT_STORNO = Pre-Auth Reversal (preautorizzazione restituita)
+ * STORNO = Reversal (pagamento rimborsato al cliente)
+ */
+export type Operazione = "VENDITA" | "CAPTURE" | "PREAUT" | "PREAUT_STORNO" | "STORNO";
+
+export const OPERAZIONI: Record<Operazione, { nome: string; originale: string; incasso: boolean }> = {
+  VENDITA: { nome: "Transazione incassata", originale: "Authorization", incasso: true },
+  CAPTURE: { nome: "Preautorizzazione incassata", originale: "Capture", incasso: true },
+  PREAUT: { nome: "Preautorizzazione (importo bloccato)", originale: "Pre-Auth", incasso: false },
+  PREAUT_STORNO: { nome: "Preautorizzazione restituita", originale: "Pre-Auth Reversal", incasso: false },
+  STORNO: { nome: "Pagamento rimborsato", originale: "Reversal", incasso: false },
+};
+
 /** Giorno locale (Europe/Rome) in formato ISO YYYY-MM-DD. */
 export type Giorno = string;
 
@@ -21,6 +37,14 @@ export interface Incasso {
   tid?: string;
   circuito?: string;
   ricevuta?: string;
+  /** Tipo di operazione POS (Hobex); assente = vendita. */
+  operazione?: Operazione;
+  /** Carta mascherata (TruncatedPan), per collegare rimborsi e preautorizzazioni alla transazione giusta. */
+  pan?: string;
+  /** Somma rimborsata con Reversal collegati: l'incasso netto è lordo − rimborsato. */
+  rimborsato?: number;
+  /** Operazioni POS collegate (rimborsi, preautorizzazione d'origine). */
+  collegate?: Incasso[];
   /** Dati di accredito Hobex (da Settlement), se disponibili. */
   accredito?: AccreditoHobex;
   /** Struttura Slope dedotta (dal terminale POS), se nota. */
@@ -80,11 +104,19 @@ export interface PagamentoSlope {
 
 export type Stato =
   | "OK"
+  | "RIMBORSATO"
+  | "RIMBORSO_DA_REGISTRARE"
+  | "PREAUT_APERTA"
+  | "PREAUT_CHIUSA"
   | "IMPORTO_DIVERSO"
   | "MANCA_SU_SLOPE"
   | "MANCA_INCASSO"
   | "CARTA_SENZA_RISCONTRO"
   | "ESCLUSO";
+
+/** Stati che richiedono un intervento (gli altri sono informativi: OK, rimborsato, preautorizzazione restituita, escluso). */
+export const STATI_DA_SISTEMARE: Stato[] = ["MANCA_SU_SLOPE", "MANCA_INCASSO", "RIMBORSO_DA_REGISTRARE", "IMPORTO_DIVERSO", "CARTA_SENZA_RISCONTRO", "PREAUT_APERTA"];
+export const daSistemare = (s: Stato): boolean => STATI_DA_SISTEMARE.includes(s);
 
 export interface RigaControllo {
   id: string;

@@ -1,14 +1,14 @@
 // Interfaccia della piattaforma di riconciliazione Alpstay: menu laterale, controllo al centesimo,
 // guida passo per passo sulle anomalie e anagrafiche complete nelle impostazioni.
 import { decodifica, leggiCsv, leggiHobex, leggiMovimenti, proponiMappatura, unisciHobex, unisciPerChiave, spostaGiorno } from "./parse.js";
-import { bonificiHobex, commissioneAttesa, controlliHobex, dataRiga, fmtG, quadratura, riconcilia, terminale } from "./match.js";
+import { bonificiHobex, valore, commissioneAttesa, controlliHobex, dataRiga, fmtG, quadratura, riconcilia, terminale } from "./match.js";
 import { cercaSaldiAperti, leggiPagamenti, spiegaErrore, SERVER } from "./slope.js";
 import { creaExcel, creaExcelResoconto, ETICHETTE, leggiExcel } from "./excel.js";
 import { calcolaResoconto } from "./resoconto.js";
 import { guidaRiga } from "./guida.js";
 import { ESEMPIO } from "./esempio.js";
 import { aad, cifra, decifra, PasswordErrata, valida, APP } from "./feed.js";
-import { IMPOSTAZIONI_DEFAULT, METODI_SLOPE, STRUTTURE_SLOPE, migraImpostazioni, } from "./types.js";
+import { IMPOSTAZIONI_DEFAULT, METODI_SLOPE, STRUTTURE_SLOPE, migraImpostazioni, daSistemare, OPERAZIONI, } from "./types.js";
 let mcp = null;
 let downloads = null;
 let db = null;
@@ -78,7 +78,7 @@ function mostraPagina() {
     window.scrollTo({ top: 0 });
 }
 function aggiornaBadge() {
-    const aperti = risultato ? risultato.righe.filter((r) => r.stato !== "OK" && r.stato !== "ESCLUSO" && !verifiche[r.id]).length : 0;
+    const aperti = risultato ? risultato.righe.filter((r) => daSistemare(r.stato) && !verifiche[r.id]).length : 0;
     const tidNuovi = tidNonRegistrati().length;
     const set = (id, n, cls = "err") => { const b = $(`#b-${id}`); b.textContent = n ? String(n) : ""; b.className = `nb ${n ? cls : ""}`; };
     set("controllo", aperti);
@@ -492,14 +492,21 @@ function ricalcola() {
     aggiornaPeriodo();
 }
 // ---------- pagina Controllo ----------
-const STATI = ["MANCA_SU_SLOPE", "MANCA_INCASSO", "IMPORTO_DIVERSO", "CARTA_SENZA_RISCONTRO", "OK", "ESCLUSO"];
-const CLASSE = { OK: "ok", IMPORTO_DIVERSO: "warn", MANCA_SU_SLOPE: "err", MANCA_INCASSO: "err", CARTA_SENZA_RISCONTRO: "warn", ESCLUSO: "neutro" };
+/** Importo mostrato per una riga: incasso netto (vendite − rimborsi); per sole preautorizzazioni, l'importo bloccato. */
+function importoRiga(r) {
+    if (r.incassi.length && r.incassi.every((i) => i.operazione === "PREAUT" || i.operazione === "PREAUT_STORNO"))
+        return r.incassi.find((i) => i.operazione === "PREAUT")?.lordo ?? r.incassi[0].lordo;
+    return Math.round(r.incassi.reduce((s, i) => s + valore(i), 0) * 100) / 100;
+}
+const nomeOp = (i) => (i.fonte === "HOBEX" ? OPERAZIONI[i.operazione ?? "VENDITA"].nome : "");
+const STATI = ["MANCA_SU_SLOPE", "MANCA_INCASSO", "RIMBORSO_DA_REGISTRARE", "IMPORTO_DIVERSO", "CARTA_SENZA_RISCONTRO", "PREAUT_APERTA", "OK", "RIMBORSATO", "PREAUT_CHIUSA", "ESCLUSO"];
+const CLASSE = { OK: "ok", RIMBORSATO: "ok", PREAUT_CHIUSA: "neutro", IMPORTO_DIVERSO: "warn", MANCA_SU_SLOPE: "err", MANCA_INCASSO: "err", RIMBORSO_DA_REGISTRARE: "err", CARTA_SENZA_RISCONTRO: "warn", PREAUT_APERTA: "warn", ESCLUSO: "neutro" };
 function righeFiltrate() {
     if (!risultato)
         return [];
     const t = filtro.testo.toLowerCase().trim().replace(",", ".");
     return risultato.righe.filter((r) => {
-        const problema = r.stato !== "OK" && r.stato !== "ESCLUSO";
+        const problema = daSistemare(r.stato);
         if (problema && verifiche[r.id] && !filtro.mostraVerificate && !filtro.stati.size)
             return false;
         if (filtro.stati.size && !filtro.stati.has(r.stato))
@@ -532,11 +539,11 @@ function disegnaControllo() {
     pieno.hidden = false;
     $("#provaEtichetta").hidden = !datiDiProva;
     $("#aggiornato").textContent = datiDiProva || !aggiornamentoSlope ? "" : `Slope letto il ${aggiornamentoSlope}`;
-    const aperte_ = (s) => risultato.righe.filter((r) => r.stato === s && (s === "OK" || s === "ESCLUSO" || !verifiche[r.id]));
-    const verificate = risultato.righe.filter((r) => r.stato !== "OK" && r.stato !== "ESCLUSO" && verifiche[r.id]).length;
+    const aperte_ = (s) => risultato.righe.filter((r) => r.stato === s && (!daSistemare(s) || !verifiche[r.id]));
+    const verificate = risultato.righe.filter((r) => daSistemare(r.stato) && verifiche[r.id]).length;
     $("#kpi").innerHTML = STATI.map((s) => {
         const l = aperte_(s);
-        const tot = l.reduce((t, r) => t + (r.incassi.length ? r.incassi.reduce((a, i) => a + i.lordo, 0) : r.slope.reduce((a, p) => a + p.importo, 0)), 0);
+        const tot = l.reduce((t, r) => t + (r.incassi.length ? importoRiga(r) : r.slope.reduce((a, p) => a + p.importo, 0)), 0);
         return `<button class="kpi ${CLASSE[s]} ${filtro.stati.has(s) ? "attivo" : ""}" data-stato="${s}" aria-pressed="${filtro.stati.has(s)}"><span>${ETICHETTE[s]}</span><b>${l.length}</b><small>${euro(tot)}</small></button>`;
     }).join("");
     document.querySelectorAll("#kpi .kpi").forEach((b) => b.addEventListener("click", () => {
@@ -574,13 +581,17 @@ function disegnaControllo() {
     collegaGuide();
 }
 function rigaHtml(r) {
-    const lordo = r.incassi.reduce((s, i) => s + i.lordo, 0);
+    const lordo = importoRiga(r);
     const slope = r.slope.reduce((s, p) => s + p.importo - p.rimborsato, 0);
     const prop = r.slope[0]?.propertyId ?? r.incassi[0]?.propertyId;
     const fonte = r.incassi[0] ? FONTI[r.incassi[0].fonte] : "—";
-    const dettaglio = r.incassi.length
-        ? r.incassi.length === 1 ? r.incassi[0].descrizione : `${r.incassi[0].descrizione.split(" – ")[0]} – ${r.incassi.length} transazioni`
-        : "Nessun incasso trovato";
+    const vendite = r.incassi.filter((i) => valore(i) > 0);
+    const rimborsi = r.incassi.filter((i) => i.operazione === "STORNO");
+    const dettaglio = !r.incassi.length ? "Nessun incasso trovato"
+        : r.incassi.length === 1 ? r.incassi[0].descrizione
+            : rimborsi.length && vendite.length ? `${r.incassi[0].descrizione.split(" · ")[0]} · vendita ${euro(vendite.reduce((a, i) => a + i.lordo, 0))} − rimborso ${euro(rimborsi.reduce((a, i) => a + i.lordo, 0))}`
+                : r.incassi.some((i) => i.operazione === "PREAUT") ? [...r.incassi].sort((a, b) => (a.minuti ?? 0) - (b.minuti ?? 0)).map((i) => nomeOp(i)).join(" → ")
+                    : `${r.incassi[0].descrizione.split(" – ")[0]} – ${r.incassi.length} transazioni`;
     const pren = r.slope.map((p) => (p.numeroPrenotazione ? `#${p.numeroPrenotazione}` : p.orderId ? "" : "non collegato a una prenotazione")).filter(Boolean).join(", ");
     const ospiti = r.slope.map((p) => p.ospite).filter(Boolean).join(", ");
     const aperta = aperte.has(r.id);
@@ -601,7 +612,7 @@ function rigaHtml(r) {
 function dettaglioHtml(r) {
     const inc = r.incassi.map((i) => {
         const att = i.accredito ? commissioneAttesa(imp, i) : null;
-        return `<li><b>${FONTI[i.fonte]}</b> · ${fmtG(i.giorno)} ${ora(i.minuti)} · <b>${euro(i.lordo)}</b> · ${esc(i.descrizione)}${i.accredito ? ` · disagio ${euro(i.accredito.disagio)} + commissione ${euro(i.accredito.commissioneTx)} + IVA ${euro(i.accredito.iva)} = netto <b>${euro(i.accredito.netto)}</b>${att !== null ? ` (contratto: ${euro(att)} + IVA)` : ""}, bonifico ${fmtG(i.accredito.dataBonifico)} rif. ${esc(i.accredito.sepaRef)}` : ""} <small>${esc(i.file)}</small></li>`;
+        return `<li><b>${FONTI[i.fonte]}${i.fonte === "HOBEX" ? ` · ${esc(nomeOp(i))}` : ""}</b>${i.fonte === "HOBEX" ? ` <small>(${OPERAZIONI[i.operazione ?? "VENDITA"].originale})</small>` : ""} · ${fmtG(i.giorno)} ${ora(i.minuti)} · <b>${i.operazione === "STORNO" ? "−" : ""}${euro(i.lordo)}</b> · ${esc(i.descrizione)}${i.pan ? ` · carta ${esc(i.pan)}` : ""}${i.accredito ? ` · disagio ${euro(i.accredito.disagio)} + commissione ${euro(i.accredito.commissioneTx)} + IVA ${euro(i.accredito.iva)} = netto <b>${euro(i.accredito.netto)}</b>${att !== null ? ` (contratto: ${euro(att)} + IVA)` : ""}, bonifico ${fmtG(i.accredito.dataBonifico)} rif. ${esc(i.accredito.sepaRef)}` : ""} <small>${esc(i.file)}</small></li>`;
     }).join("");
     const sl = r.slope.map((p) => `<li><b>Slope</b> · ${fmtG(p.giorno)} ${ora(p.minuti)} · <b>${euro(p.importo)}</b>${p.rimborsato ? ` (rimborsati ${euro(p.rimborsato)})` : ""} · ${p.tipo === "EARNEST" ? "caparra" : p.tipo === "BALANCE" ? "saldo" : esc(p.tipo)} · ${esc(p.metodo)} <small>ID ${esc(p.paymentId)}</small></li>`).join("");
     let html = `<div class="det"><div><p class="perche"><b>Perché:</b> ${esc(r.motivo)}</p><ul class="voci">${inc}${sl}</ul></div>`;
@@ -964,8 +975,8 @@ function disegnaResoconto() {
     const t = r.totale;
     const kpi = (et, v, cls = "") => `<div class="rk ${cls}"><span>${esc(et)}</span><b>${v}</b></div>`;
     const cella = (n) => `<td class="num">${euro(n)}</td>`;
-    const riga = (et, v, tag = "td") => `<tr><${tag}>${esc(et)}</${tag}><td class="num">${v.posTx}</td>${cella(v.posLordo)}${cella(v.posCommissioni)}${cella(v.posNetto)}${cella(v.bonifici)}${cella(v.hogast)}<td class="num"><b>${euro(v.incassato)}</b></td>${cella(v.slopeCarta)}${cella(v.slopeBonifico)}<td class="num ${v.differenza ? "diff" : ""}"><b>${euro(v.differenza)}</b></td><td class="num">${v.anomalie || ""}</td></tr>`;
-    const testa = (prima) => `<thead><tr><th>${prima}</th><th class="num">Tx POS</th><th class="num">Lordo POS</th><th class="num">Commissioni</th><th class="num">Netto Hobex</th><th class="num">Bonifici</th><th class="num">Hogast</th><th class="num">Incassato</th><th class="num">Carta su Slope</th><th class="num">Bonifico su Slope</th><th class="num">Differenza</th><th class="num">Da sistemare</th></tr></thead>`;
+    const riga = (et, v, tag = "td") => `<tr><${tag}>${esc(et)}</${tag}><td class="num">${v.posTx}</td>${cella(v.posLordo)}${cella(-v.posRimborsi)}${cella(v.posCommissioni)}${cella(v.posNetto)}${cella(v.bonifici)}${cella(v.hogast)}<td class="num"><b>${euro(v.incassato)}</b></td>${cella(v.slopeCarta)}${cella(v.slopeBonifico)}<td class="num ${v.differenza ? "diff" : ""}"><b>${euro(v.differenza)}</b></td><td class="num">${v.anomalie || ""}</td></tr>`;
+    const testa = (prima) => `<thead><tr><th>${prima}</th><th class="num">Tx POS</th><th class="num">Lordo POS</th><th class="num">Rimborsi</th><th class="num">Commissioni</th><th class="num">Netto Hobex</th><th class="num">Bonifici</th><th class="num">Hogast</th><th class="num">Incassato</th><th class="num">Carta su Slope</th><th class="num">Bonifico su Slope</th><th class="num">Differenza</th><th class="num">Da sistemare</th></tr></thead>`;
     box.innerHTML = `
     ${avvisi.map((a) => `<p class="info">${esc(a)}</p>`).join("")}
     <div class="rkpi">
@@ -978,10 +989,10 @@ function disegnaResoconto() {
     </div>
     ${t.posFuoriSlope ? `<p class="nota">In più, ${euro(t.posFuoriSlope)} incassati ai POS dei ristoranti (non registrati su Slope, esclusi dal confronto).</p>` : ""}
     <h2 class="sez">${p.r === "mese" ? "Mese per mese" : "Giorno per giorno"}</h2>
-    <div class="scroll"><table class="bon stack">${testa(p.r === "mese" ? "Mese" : "Giorno")}<tbody>${r.righe.map((x) => riga(x.etichetta, x)).join("") || `<tr><td colspan="12" class="vuoto">Nessun movimento nel periodo.</td></tr>`}</tbody><tfoot>${riga("Totale", t)}</tfoot></table></div>
+    <div class="scroll"><table class="bon stack">${testa(p.r === "mese" ? "Mese" : "Giorno")}<tbody>${r.righe.map((x) => riga(x.etichetta, x)).join("") || `<tr><td colspan="13" class="vuoto">Nessun movimento nel periodo.</td></tr>`}</tbody><tfoot>${riga("Totale", t)}</tfoot></table></div>
     <h2 class="sez">Per struttura</h2>
-    <div class="scroll"><table class="bon stack">${testa("Struttura")}<tbody>${r.perStruttura.map((x) => riga(nomeStruttura(x.propertyId), x)).join("") || `<tr><td colspan="12" class="vuoto">Nessun dato per struttura.</td></tr>`}</tbody></table></div>
-    <p class="nota">Incassato = POS delle strutture su Slope + bonifici degli ospiti + Hogast. Differenza = incassato − (carta + bonifico su Slope): una differenza può essere giusta (pagamenti online o carte virtuali OTA su Slope non passano dal POS). «Da sistemare» conta le righe aperte dell'ultimo controllo.</p>`;
+    <div class="scroll"><table class="bon stack">${testa("Struttura")}<tbody>${r.perStruttura.map((x) => riga(nomeStruttura(x.propertyId), x)).join("") || `<tr><td colspan="13" class="vuoto">Nessun dato per struttura.</td></tr>`}</tbody></table></div>
+    <p class="nota">Incassato = vendite POS (Authorization e Capture) − rimborsi POS (Reversal) delle strutture su Slope + bonifici degli ospiti + Hogast. Differenza = incassato − (carta + bonifico su Slope): una differenza può essere giusta (pagamenti online o carte virtuali OTA su Slope non passano dal POS). «Da sistemare» conta le righe aperte dell'ultimo controllo.</p>`;
 }
 function collegaResoconto() {
     const o = oggiRoma();

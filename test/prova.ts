@@ -112,5 +112,42 @@ verifica(rs.totale.slopeCarta === 284.6 && rs.totale.slopeBonifico === 1350 && r
 const ra = calcolaResoconto(incassi, pagamenti, imp, {}, "2024-01-01", "2024-12-31", "mese", ris.righe);
 verifica(ra.righe.length === 2 && ra.totale.bonifici === 1635 && ra.totale.incassato === 2034, `resoconto annuale per mese: bonifici ospiti 1.635,00 (payout Hobex escluso), incassato 2.034,00 (${ra.righe.map((r) => r.chiave).join(",")} / ${ra.totale.bonifici} / ${ra.totale.incassato})`);
 
+// tipi di operazione Hobex: Authorization, Reversal, Pre-Auth, Capture, Pre-Auth Reversal
+const csvOp = [
+  "ClearingDate;OrderType;TID;SubFunction;TransactionType;TransactionDate;Receipt;Currency;Amount;Reference;TruncatedPan",
+  "10.03.2024 00:00;CARDS;1234567;Visa;Authorization;10.03.2024 09:00;1;EUR;80,00;r1;411111xxxxxx1111",
+  "10.03.2024 00:00;CARDS;1234567;Visa;Reversal;10.03.2024 09:05;2;EUR;80,00;r2;411111xxxxxx1111",
+  "10.03.2024 00:00;CARDS;1234567;Visa;Authorization;10.03.2024 10:00;3;EUR;100,00;r3;422222xxxxxx2222",
+  "10.03.2024 00:00;CARDS;1234567;Visa;Reversal;10.03.2024 10:30;4;EUR;-30,00;r4;422222xxxxxx2222",
+  "10.03.2024 00:00;CARDS;1234567;Mastercard;Pre-Auth;10.03.2024 11:00;5;EUR;500,00;r5;533333xxxxxx3333",
+  "10.03.2024 00:00;CARDS;1234567;Mastercard;Capture;10.03.2024 12:00;6;EUR;420,00;r6;533333xxxxxx3333",
+  "10.03.2024 00:00;CARDS;1234567;Mastercard;Pre-Auth;10.03.2024 13:00;7;EUR;300,00;r7;544444xxxxxx4444",
+  "10.03.2024 00:00;CARDS;1234567;Mastercard;Pre-Auth Reversal;10.03.2024 14:00;8;EUR;300,00;r8;544444xxxxxx4444",
+  "10.03.2024 00:00;CARDS;1234567;Mastercard;Pre-Auth;10.03.2024 15:00;9;EUR;250,00;r9;555555xxxxxx5555",
+  "10.03.2024 00:00;CARDS;1234567;Visa;Authorization;10.03.2024 16:00;10;EUR;60,00;r10;466666xxxxxx6666",
+  "10.03.2024 00:00;CARDS;1234567;Visa;Reversal;10.03.2024 16:10;11;EUR;60,00;r11;466666xxxxxx6666",
+].join("\n");
+const eo = leggiHobex(leggiCsv(csvOp), "operazioni.csv")!;
+const ops = eo.incassi.map((i) => i.operazione).join(",");
+verifica(ops === "VENDITA,STORNO,VENDITA,STORNO,PREAUT,CAPTURE,PREAUT,PREAUT_STORNO,PREAUT,VENDITA,STORNO", `tipi riconosciuti: ${ops}`);
+verifica(eo.incassi.every((i) => i.lordo > 0) && eo.incassi[1].key !== eo.incassi[0].key, "importi in positivo e chiavi distinte per vendita e rimborso dello stesso importo");
+const slOp: PagamentoSlope[] = [
+  slope("o1", "2024-03-10", "10:05", 70, "CREDIT_CARD"),   // 100 − 30 rimborsati
+  slope("o2", "2024-03-10", "12:05", 420, "CREDIT_CARD"),  // capture
+  { ...slope("o3", "2024-03-10", "16:05", 60, "CREDIT_CARD"), rimborsato: 0 }, // rimborso non registrato su Slope
+];
+const ro = riconcilia(eo.incassi, slOp, imp);
+for (const r of ro.righe) console.log("  ", r.stato.padEnd(24), r.incassi.map((i) => `${i.operazione} ${i.lordo}`).join(" + ").padEnd(50), "|", r.slope.map((s) => s.paymentId).join(","), "|", r.cosaFare);
+const so = (id: string) => ro.righe.find((r) => r.slope.some((s) => s.paymentId === id))?.stato;
+verifica(so("o1") === "OK", "vendita 100 − rimborso parziale 30 = Slope 70");
+verifica(so("o2") === "OK" && ro.righe.find((r) => r.slope[0]?.paymentId === "o2")!.incassi.some((i) => i.operazione === "PREAUT"), "preautorizzazione 500 incassata 420 (Capture) = Slope 420");
+verifica(so("o3") === "RIMBORSO_DA_REGISTRARE", "vendita 60 rimborsata al POS ma ancora incassata su Slope → rimborso da registrare");
+verifica(ro.righe.some((r) => r.stato === "RIMBORSATO" && r.incassi.length === 2 && r.incassi[0].lordo === 80), "vendita 80 + rimborso 80 senza Slope → rimborsato, nessuna azione");
+verifica(ro.righe.some((r) => r.stato === "PREAUT_CHIUSA" && r.incassi[0].lordo === 300), "preautorizzazione 300 restituita → nessuna azione");
+verifica(ro.righe.some((r) => r.stato === "PREAUT_APERTA" && r.incassi[0].lordo === 250), "preautorizzazione 250 senza Capture → aperta");
+verifica(!ro.righe.some((r) => r.stato === "MANCA_SU_SLOPE"), "nessuna operazione POS finisce per errore in «manca su Slope»");
+const qo = quadratura(ro, slOp, imp).find((x) => x.giorno === "2024-03-10")!;
+verifica(qo.posLordo === 490, `quadratura: incassi POS netti 70 + 420 + 0 + 0 = 490 (${qo.posLordo})`);
+
 console.log(errori ? `\n${errori} verifiche fallite` : "\nTutte le verifiche superate");
 process.exit(errori ? 1 : 0);

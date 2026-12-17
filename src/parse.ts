@@ -2,7 +2,7 @@
 // Gestisce: separatore ; o , o tab, decimali con virgola, date DD.MM.YYYY / DD/MM/YYYY / ISO,
 // numeri seriali Excel, codifica UTF-8 o Windows-1252 (umlaut nei file Hobex SUM).
 
-import type { AccreditoHobex, Fonte, Giorno, Incasso, RiepilogoHobex } from "./types.js";
+import type { AccreditoHobex, Fonte, Giorno, Incasso, Operazione, RiepilogoHobex } from "./types.js";
 
 export type Cella = string | number | boolean | Date | null | undefined;
 export type Tabella = Cella[][];
@@ -149,8 +149,33 @@ function indici(intestazione: Cella[]): (nome: string) => number {
 const testo = (v: Cella): string => (v === null || v === undefined ? "" : String(v).trim());
 
 /** Chiave di una transazione POS, identica tra Turnover e Settlement. */
-function chiavePos(tid: string, d: DataOra, lordo: number, ricevuta: string): string {
-  return `HOBEX|${tid}|${d.giorno}|${d.minuti ?? ""}|${lordo.toFixed(2)}|${ricevuta}`;
+function chiavePos(tid: string, d: DataOra, lordo: number, ricevuta: string, op: Operazione): string {
+  return `HOBEX|${tid}|${d.giorno}|${d.minuti ?? ""}|${lordo.toFixed(2)}|${ricevuta}${op === "VENDITA" || op === "CAPTURE" ? "" : `|${op}`}`;
+}
+
+/** Riconosce il tipo di operazione Hobex dal testo (Authorization, Capture, Pre-Auth, Pre-Auth Reversal, Reversal, anche in tedesco). */
+export function operazioneHobex(v: Cella): Operazione | null {
+  const t = norm(v);
+  if (!t) return null;
+  const preaut = /^pre?auth|^preautor|^vorautor|^reserv/.test(t);
+  const storno = /reversal|storno|reversa|refund|gutschrift|rueckbuch|ruckbuch|cancel/.test(t);
+  if (preaut && storno) return "PREAUT_STORNO";
+  if (preaut) return "PREAUT";
+  if (storno) return "STORNO";
+  if (/^capture|^incasso|^abschluss|^buchung/.test(t)) return "CAPTURE";
+  if (/^authori|^autoriz|^sale|^vendita|^kauf|^purchase/.test(t)) return "VENDITA";
+  return null;
+}
+
+/** Colonna con il tipo di operazione: si riconosce dai valori (almeno metà delle righe con un tipo noto). */
+function colonnaOperazione(tab: Tabella): number {
+  const righe = tab.slice(1, 200);
+  if (!righe.length) return -1;
+  for (let c = 0; c < tab[0].length; c++) {
+    const noti = righe.filter((r) => operazioneHobex(r[c]) !== null).length;
+    if (noti > 0 && noti >= righe.length / 2) return c;
+  }
+  return -1;
 }
 
 /** Aggiunge #n alle chiavi ripetute nello stesso file (due scontrini identici restano due). */
@@ -175,6 +200,7 @@ export function leggiHobex(tab: Tabella, file: string): EsitoHobex | null {
   const tipo = tab.length ? tipoHobex(tab[0]) : null;
   if (!tipo) return null;
   const col = indici(tab[0]);
+  const colOp = tipo === "SUM" ? -1 : colonnaOperazione(tab);
   const incassi: Incasso[] = [];
   const riepiloghi: RiepilogoHobex[] = [];
   let scartate = 0;
@@ -203,9 +229,12 @@ export function leggiHobex(tab: Tabella, file: string): EsitoHobex | null {
       continue;
     }
 
-    const lordo = importo(r[col("Amount")]);
+    const valore = importo(r[col("Amount")]);
     const d = dataOra(r[col("TransactionDate")]);
-    if (lordo === null || !d) { scartate++; continue; }
+    if (valore === null || !d) { scartate++; continue; }
+    // Tipo di operazione dalla colonna dedicata; senza colonna, un importo negativo è un rimborso.
+    const op: Operazione = (colOp > -1 ? operazioneHobex(r[colOp]) : null) ?? (valore < 0 ? "STORNO" : "VENDITA");
+    const lordo = Math.abs(valore);
     const tid = testo(r[col("TID")]);
     const ricevuta = testo(r[col("Receipt")]);
     const circuito = testo(r[col("SubFunction")]);
@@ -220,16 +249,19 @@ export function leggiHobex(tab: Tabella, file: string): EsitoHobex | null {
         sepaRef: testo(r[col("SePARef")]),
       };
     }
+    const pan = col("TruncatedPan") > -1 ? testo(r[col("TruncatedPan")]) : "";
     incassi.push({
-      key: chiavePos(tid, d, lordo, ricevuta),
+      key: chiavePos(tid, d, lordo, ricevuta, op),
       fonte: "HOBEX",
       giorno: d.giorno,
       minuti: d.minuti,
       lordo,
-      descrizione: `Terminale ${tid} – ${circuito}`,
+      descrizione: `Terminale ${tid} – ${circuito}${op !== "VENDITA" ? ` · ${{ CAPTURE: "Preautorizzazione incassata", PREAUT: "Preautorizzazione", PREAUT_STORNO: "Preautorizzazione restituita", STORNO: "Rimborso" }[op]}` : ""}`,
       tid,
       circuito,
       ricevuta,
+      operazione: op,
+      ...(pan ? { pan } : {}),
       accredito,
       file,
     });

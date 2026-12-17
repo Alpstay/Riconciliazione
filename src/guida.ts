@@ -48,7 +48,40 @@ export function guidaRiga(r: RigaControllo, imp: Impostazioni, nome: (id: string
   switch (r.stato) {
     case "OK":
     case "ESCLUSO":
+    case "RIMBORSATO":
+    case "PREAUT_CHIUSA":
       return null;
+
+    case "RIMBORSO_DA_REGISTRARE": {
+      const rimb = r.incassi.filter((x) => x.operazione === "STORNO");
+      const totRimb = cent(rimb.reduce((a, x) => a + x.lordo, 0));
+      const passi: Passo[] = [
+        { testo: `Dato certo: al POS è stato fatto un rimborso (Reversal) di ${euro(totRimb)}${rimb[0] ? ` il ${fmtG(rimb[0].giorno)}${ora(rimb[0].minuti)}, terminale ${rimb[0].tid}${rimb[0].pan ? `, carta ${rimb[0].pan}` : ""}` : ""}. Il denaro è tornato al cliente.` },
+      ];
+      if (s) {
+        passi.push({ testo: `Su Slope il pagamento collegato risulta ancora incassato: ${descriviSlope(s, nome)}.` });
+        const trova = passoTrovaSuSlope(s, nome);
+        if (trova) passi.push(trova);
+        passi.push({ testo: `Apri quel pagamento su Slope e registra il rimborso di ${euro(totRimb)} (o annulla il pagamento se era un errore di battitura). Se il rimborso serve a correggere un importo sbagliato, controlla che resti registrato l'importo giusto.` });
+      } else {
+        passi.push({ testo: "La vendita originale non è nei file caricati: di solito è di un giorno precedente al periodo scelto. Allarga il periodo al passo 2 di «Carica file» per vederla." });
+        passi.push({ testo: `Su Slope cerca il pagamento con carta di ${euro(totRimb)} di quel cliente e verifica che il rimborso sia registrato.` });
+      }
+      passi.push(RILEGGI);
+      return { titolo: `Registrare su Slope il rimborso di ${euro(totRimb)}`, passi };
+    }
+
+    case "PREAUT_APERTA":
+      return {
+        titolo: `Preautorizzazione aperta di ${euro(i.lordo)}`,
+        passi: [
+          { testo: `Dato certo: il ${fmtG(i.giorno)}${ora(i.minuti)} al terminale ${i.tid} è stata fatta una preautorizzazione (Pre-Auth) di ${euro(i.lordo)}${i.pan ? ` sulla carta ${i.pan}` : ""}. L'importo è solo bloccato sulla carta del cliente: NON è ancora un incasso.` },
+          { testo: "Su Slope non va registrato come pagamento finché non è incassato (Capture). Se su Slope l'hai già registrato come pagamento con carta, la riga compare come «Carta senza riscontro»: lasciala finché la preautorizzazione non viene incassata." },
+          { testo: "Se il cliente è partito o il servizio è stato pagato: fai il Capture dal terminale per l'importo dovuto. Al prossimo controllo comparirà come «Preautorizzazione incassata» e verrà confrontata con Slope." },
+          { testo: "Se non serve più (garanzia non usata): fai la restituzione (Pre-Auth Reversal) dal terminale, così l'importo viene sbloccato al cliente." },
+          { testo: "Attenzione: le preautorizzazioni scadono dopo alcuni giorni (dipende dal circuito). Una preautorizzazione vecchia potrebbe non essere più incassabile: in quel caso chiedi al cliente un nuovo pagamento." },
+        ],
+      };
 
     case "MANCA_SU_SLOPE": {
       const passi: Passo[] = [];

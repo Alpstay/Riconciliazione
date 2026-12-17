@@ -148,8 +148,39 @@ function indici(intestazione) {
 }
 const testo = (v) => (v === null || v === undefined ? "" : String(v).trim());
 /** Chiave di una transazione POS, identica tra Turnover e Settlement. */
-function chiavePos(tid, d, lordo, ricevuta) {
-    return `HOBEX|${tid}|${d.giorno}|${d.minuti ?? ""}|${lordo.toFixed(2)}|${ricevuta}`;
+function chiavePos(tid, d, lordo, ricevuta, op) {
+    return `HOBEX|${tid}|${d.giorno}|${d.minuti ?? ""}|${lordo.toFixed(2)}|${ricevuta}${op === "VENDITA" || op === "CAPTURE" ? "" : `|${op}`}`;
+}
+/** Riconosce il tipo di operazione Hobex dal testo (Authorization, Capture, Pre-Auth, Pre-Auth Reversal, Reversal, anche in tedesco). */
+export function operazioneHobex(v) {
+    const t = norm(v);
+    if (!t)
+        return null;
+    const preaut = /^pre?auth|^preautor|^vorautor|^reserv/.test(t);
+    const storno = /reversal|storno|reversa|refund|gutschrift|rueckbuch|ruckbuch|cancel/.test(t);
+    if (preaut && storno)
+        return "PREAUT_STORNO";
+    if (preaut)
+        return "PREAUT";
+    if (storno)
+        return "STORNO";
+    if (/^capture|^incasso|^abschluss|^buchung/.test(t))
+        return "CAPTURE";
+    if (/^authori|^autoriz|^sale|^vendita|^kauf|^purchase/.test(t))
+        return "VENDITA";
+    return null;
+}
+/** Colonna con il tipo di operazione: si riconosce dai valori (almeno metà delle righe con un tipo noto). */
+function colonnaOperazione(tab) {
+    const righe = tab.slice(1, 200);
+    if (!righe.length)
+        return -1;
+    for (let c = 0; c < tab[0].length; c++) {
+        const noti = righe.filter((r) => operazioneHobex(r[c]) !== null).length;
+        if (noti > 0 && noti >= righe.length / 2)
+            return c;
+    }
+    return -1;
 }
 /** Aggiunge #n alle chiavi ripetute nello stesso file (due scontrini identici restano due). */
 function chiaviUniche(righe) {
@@ -166,6 +197,7 @@ export function leggiHobex(tab, file) {
     if (!tipo)
         return null;
     const col = indici(tab[0]);
+    const colOp = tipo === "SUM" ? -1 : colonnaOperazione(tab);
     const incassi = [];
     const riepiloghi = [];
     let scartate = 0;
@@ -195,12 +227,15 @@ export function leggiHobex(tab, file) {
             });
             continue;
         }
-        const lordo = importo(r[col("Amount")]);
+        const valore = importo(r[col("Amount")]);
         const d = dataOra(r[col("TransactionDate")]);
-        if (lordo === null || !d) {
+        if (valore === null || !d) {
             scartate++;
             continue;
         }
+        // Tipo di operazione dalla colonna dedicata; senza colonna, un importo negativo è un rimborso.
+        const op = (colOp > -1 ? operazioneHobex(r[colOp]) : null) ?? (valore < 0 ? "STORNO" : "VENDITA");
+        const lordo = Math.abs(valore);
         const tid = testo(r[col("TID")]);
         const ricevuta = testo(r[col("Receipt")]);
         const circuito = testo(r[col("SubFunction")]);
@@ -215,16 +250,19 @@ export function leggiHobex(tab, file) {
                 sepaRef: testo(r[col("SePARef")]),
             };
         }
+        const pan = col("TruncatedPan") > -1 ? testo(r[col("TruncatedPan")]) : "";
         incassi.push({
-            key: chiavePos(tid, d, lordo, ricevuta),
+            key: chiavePos(tid, d, lordo, ricevuta, op),
             fonte: "HOBEX",
             giorno: d.giorno,
             minuti: d.minuti,
             lordo,
-            descrizione: `Terminale ${tid} – ${circuito}`,
+            descrizione: `Terminale ${tid} – ${circuito}${op !== "VENDITA" ? ` · ${{ CAPTURE: "Preautorizzazione incassata", PREAUT: "Preautorizzazione", PREAUT_STORNO: "Preautorizzazione restituita", STORNO: "Rimborso" }[op]}` : ""}`,
             tid,
             circuito,
             ricevuta,
+            operazione: op,
+            ...(pan ? { pan } : {}),
             accredito,
             file,
         });

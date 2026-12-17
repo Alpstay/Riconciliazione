@@ -1,7 +1,8 @@
 // Resoconto per periodo (giorno, mese, anno, da–a): incassi reali, commissioni, registrato su Slope e differenze.
 // Tutti i totali sono calcolati in centesimi interi: nessun errore di arrotondamento.
 import { arricchisci, dataRiga } from "./match.js";
-const vuote = () => ({ posTx: 0, posLordo: 0, posCommissioni: 0, posNetto: 0, posFuoriSlope: 0, bonifici: 0, bonificiTx: 0, hogast: 0, incassato: 0, slopeCarta: 0, slopeBonifico: 0, slopeAltro: 0, differenza: 0, anomalie: 0 });
+import { daSistemare } from "./types.js";
+const vuote = () => ({ posTx: 0, posLordo: 0, posCommissioni: 0, posNetto: 0, posRimborsi: 0, posFuoriSlope: 0, bonifici: 0, bonificiTx: 0, hogast: 0, incassato: 0, slopeCarta: 0, slopeBonifico: 0, slopeAltro: 0, differenza: 0, anomalie: 0 });
 const c = (n) => Math.round(n * 100);
 const MESI = ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre"];
 export function chiaveGruppo(g, r) {
@@ -16,6 +17,21 @@ export function etichettaGruppo(k, r) {
 }
 function aggiungiIncasso(v, i) {
     if (i.fonte === "HOBEX") {
+        const op = i.operazione ?? "VENDITA";
+        if (op === "PREAUT" || op === "PREAUT_STORNO")
+            return; // importi solo bloccati o sbloccati: non sono incassi
+        if (op === "STORNO") {
+            v.posRimborsi += c(i.lordo);
+            if (i.accredito) {
+                v.posCommissioni += c(Math.abs(i.accredito.disagio) + Math.abs(i.accredito.commissioneTx) + Math.abs(i.accredito.iva));
+                v.posNetto -= c(Math.abs(i.accredito.netto));
+            }
+            if (i.fuoriSlope)
+                v.posFuoriSlope -= c(i.lordo);
+            else
+                v.incassato -= c(i.lordo);
+            return;
+        }
         v.posTx++;
         v.posLordo += c(i.lordo);
         if (i.accredito) {
@@ -81,7 +97,7 @@ export function calcolaResoconto(incassiGrezzi, pagamenti, imp, assegn, da, a, r
         aggiungiSlope(prendiS(p.propertyId), p, imp);
     }
     for (const r of righeControllo) {
-        if (r.stato === "OK" || r.stato === "ESCLUSO")
+        if (!daSistemare(r.stato))
             continue;
         const g = dataRiga(r);
         if (g < da || g > a)

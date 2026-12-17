@@ -2,6 +2,7 @@
 // Tutti i totali sono calcolati in centesimi interi: nessun errore di arrotondamento.
 
 import { arricchisci, dataRiga, type Assegnazioni } from "./match.js";
+import { daSistemare } from "./types.js";
 import type { Giorno, Impostazioni, Incasso, PagamentoSlope, RigaControllo } from "./types.js";
 
 export type Raggruppa = "giorno" | "mese" | "anno";
@@ -11,6 +12,8 @@ export interface Voci {
   posLordo: number;
   posCommissioni: number;
   posNetto: number;
+  /** Rimborsi fatti al POS (Reversal). */
+  posRimborsi: number;
   /** Lordo POS di casse che non vanno su Slope (ristoranti). */
   posFuoriSlope: number;
   bonifici: number;
@@ -36,7 +39,7 @@ export interface Resoconto {
   perStruttura: (Voci & { propertyId: string })[];
 }
 
-const vuote = (): Voci => ({ posTx: 0, posLordo: 0, posCommissioni: 0, posNetto: 0, posFuoriSlope: 0, bonifici: 0, bonificiTx: 0, hogast: 0, incassato: 0, slopeCarta: 0, slopeBonifico: 0, slopeAltro: 0, differenza: 0, anomalie: 0 });
+const vuote = (): Voci => ({ posTx: 0, posLordo: 0, posCommissioni: 0, posNetto: 0, posRimborsi: 0, posFuoriSlope: 0, bonifici: 0, bonificiTx: 0, hogast: 0, incassato: 0, slopeCarta: 0, slopeBonifico: 0, slopeAltro: 0, differenza: 0, anomalie: 0 });
 const c = (n: number): number => Math.round(n * 100);
 const MESI = ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre"];
 
@@ -51,6 +54,14 @@ export function etichettaGruppo(k: string, r: Raggruppa): string {
 
 function aggiungiIncasso(v: Voci, i: Incasso): void {
   if (i.fonte === "HOBEX") {
+    const op = i.operazione ?? "VENDITA";
+    if (op === "PREAUT" || op === "PREAUT_STORNO") return; // importi solo bloccati o sbloccati: non sono incassi
+    if (op === "STORNO") {
+      v.posRimborsi += c(i.lordo);
+      if (i.accredito) { v.posCommissioni += c(Math.abs(i.accredito.disagio) + Math.abs(i.accredito.commissioneTx) + Math.abs(i.accredito.iva)); v.posNetto -= c(Math.abs(i.accredito.netto)); }
+      if (i.fuoriSlope) v.posFuoriSlope -= c(i.lordo); else v.incassato -= c(i.lordo);
+      return;
+    }
     v.posTx++;
     v.posLordo += c(i.lordo);
     if (i.accredito) { v.posCommissioni += c(i.accredito.disagio + i.accredito.commissioneTx + i.accredito.iva); v.posNetto += c(i.accredito.netto); }
@@ -99,7 +110,7 @@ export function calcolaResoconto(
     aggiungiSlope(prendiS(p.propertyId), p, imp);
   }
   for (const r of righeControllo) {
-    if (r.stato === "OK" || r.stato === "ESCLUSO") continue;
+    if (!daSistemare(r.stato)) continue;
     const g = dataRiga(r);
     if (g < da || g > a) continue;
     prendi(chiaveGruppo(g, raggruppa)).anomalie++;

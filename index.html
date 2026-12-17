@@ -31,6 +31,7 @@ a{color:var(--pine)}.nota{color:var(--mute);font-size:14px;margin:8px 0 0}.vuoto
 .scroll{overflow-x:auto}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 @media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mute)}.stack td:empty{display:none}}
+  .tab-op{width:100%;border-collapse:collapse;font-size:14px;margin:8px 0 16px}.tab-op th,.tab-op td{border-bottom:1px solid #e5e5e5;padding:8px;text-align:left;vertical-align:top}
 </style>
 <script type="module" src="js/stack.js"></script>
 </head>
@@ -434,8 +435,23 @@ main{min-width:0}
       <div><span class="badge warn">Importo diverso</span><span>Stessa prenotazione, importi diversi (anche di 1 centesimo). Va corretto su Slope o spiegato (es. spese bancarie).</span></div>
       <div><span class="badge warn">Carta senza riscontro</span><span>Carta su Slope senza transazione POS. Spesso è giusto (pagamento online, carta virtuale OTA): verifica e segna come verificata.</span></div>
       <div><span class="badge ok">OK</span><span>Importo identico al centesimo, data e struttura compatibili. Nessuna azione.</span></div>
+      <div><span class="badge err">Rimborso da registrare</span><span>Il POS ha rimborsato il cliente (Reversal) ma su Slope il pagamento risulta ancora incassato. Registra il rimborso su Slope.</span></div>
+      <div><span class="badge warn">Preautorizzazione aperta</span><span>Importo solo bloccato sulla carta (Pre-Auth), non ancora incassato. Va incassato (Capture) o restituito (Pre-Auth Reversal). Su Slope non si registra finché non è incassato.</span></div>
+      <div><span class="badge ok">Rimborsato</span><span>Transazione e rimborso si annullano, e Slope è coerente. Nessuna azione.</span></div>
+      <div><span class="badge neutro">Preautorizzazione restituita</span><span>L'importo bloccato è stato sbloccato al cliente. Nessun denaro incassato, nessuna azione.</span></div>
       <div><span class="badge neutro">Escluso</span><span>Incassi che non vanno su Slope: casse dei ristoranti, accrediti cumulativi (Hobex, OTA, PayPal).</span></div>
     </div>
+    <h2>Tipi di operazione Hobex</h2>
+    <table class="tab-op">
+      <thead><tr><th>Nel file Hobex</th><th>Significa</th><th>Come la tratta il controllo</th></tr></thead>
+      <tbody>
+        <tr><td><b>Authorization</b></td><td>Transazione incassata</td><td>È denaro incassato: va trovata su Slope allo stesso importo.</td></tr>
+        <tr><td><b>Reversal</b></td><td>Pagamento rimborsato</td><td>Si sottrae dalla transazione della stessa carta: su Slope deve risultare l'importo netto (o il rimborso registrato).</td></tr>
+        <tr><td><b>Pre-Auth</b></td><td>Preautorizzazione (importo bloccato)</td><td>Non è un incasso: resta «aperta» finché non arriva il Capture o la restituzione.</td></tr>
+        <tr><td><b>Capture</b></td><td>Preautorizzazione incassata</td><td>Diventa denaro incassato: va trovata su Slope all'importo del Capture (non a quello bloccato).</td></tr>
+        <tr><td><b>Pre-Auth Reversal</b></td><td>Preautorizzazione restituita</td><td>L'importo bloccato torna al cliente: nessun incasso, nessuna azione.</td></tr>
+      </tbody>
+    </table>
     <div class="solo-github">
     <h2>Versione GitHub: da dove arrivano i dati</h2>
     <ul>

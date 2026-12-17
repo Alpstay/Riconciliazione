@@ -1,7 +1,7 @@
 // Esportazione Excel del controllo (SheetJS caricato da cdnjs come globale XLSX).
 
 import { fmtG, dataRiga, type AnomaliaHobex, type Bonifico, type Quadratura } from "./match.js";
-import type { PagamentoSlope, RigaControllo, Stato } from "./types.js";
+import { OPERAZIONI, type PagamentoSlope, type RigaControllo, type Stato } from "./types.js";
 
 interface Foglio { "!cols"?: { wch: number }[]; "!autofilter"?: { ref: string } }
 interface SheetJS {
@@ -21,6 +21,10 @@ export const ETICHETTE: Record<Stato, string> = {
   MANCA_SU_SLOPE: "Manca su Slope",
   MANCA_INCASSO: "Manca incasso",
   CARTA_SENZA_RISCONTRO: "Carta senza riscontro",
+  RIMBORSATO: "Rimborsato",
+  RIMBORSO_DA_REGISTRARE: "Rimborso da registrare",
+  PREAUT_APERTA: "Preautorizzazione aperta",
+  PREAUT_CHIUSA: "Preautorizzazione restituita",
   ESCLUSO: "Escluso",
 };
 
@@ -41,7 +45,7 @@ export function creaExcel(righe: RigaControllo[], bonifici: Bonifico[], nonContr
     "Struttura", "Prenotazione", "Ospite su Slope", "Importo su Slope (€)", "Differenza (€)", "Tipo Slope", "Metodo Slope", "Motivo abbinamento", "Verificato", "Nota", "ID pagamento Slope",
   ]];
   for (const r of righe) {
-    const lordo = r.incassi.reduce((s, i) => s + i.lordo, 0);
+    const lordo = r.incassi.reduce((s, i) => s + (i.operazione === "STORNO" ? -i.lordo : i.operazione === "PREAUT" || i.operazione === "PREAUT_STORNO" ? 0 : i.lordo), 0);
     const slope = r.slope.reduce((s, p) => s + p.importo - p.rimborsato, 0);
     const prop = r.slope[0]?.propertyId ?? r.incassi[0]?.propertyId ?? "";
     controllo.push([
@@ -65,13 +69,13 @@ export function creaExcel(righe: RigaControllo[], bonifici: Bonifico[], nonContr
   }
   XLSX.utils.book_append_sheet(wb, foglio(controllo, [20, 52, 15, 11, 44, 14, 20, 14, 24, 14, 12, 12, 15, 36, 14, 30, 38]), "Controllo");
 
-  const hobex: unknown[][] = [["Data", "Ora", "Terminale", "Circuito", "Lordo (€)", "Disagio", "Commissione tx", "IVA", "Netto (€)", "Data bonifico", "Riferimento SEPA", "Stato controllo"]];
+  const hobex: unknown[][] = [["Data", "Ora", "Terminale", "Circuito", "Operazione", "Tipo Hobex", "Importo (€)", "Disagio", "Commissione tx", "IVA", "Netto (€)", "Data bonifico", "Riferimento SEPA", "Stato controllo"]];
   for (const r of righe) for (const i of r.incassi) if (i.fonte === "HOBEX") {
     const a = i.accredito;
     hobex.push([fmtG(i.giorno), i.minuti !== null ? `${String(Math.floor(i.minuti / 60)).padStart(2, "0")}:${String(i.minuti % 60).padStart(2, "0")}` : "",
-      i.tid ?? "", i.circuito ?? "", i.lordo, a?.disagio ?? "", a?.commissioneTx ?? "", a?.iva ?? "", a?.netto ?? "", a ? fmtG(a.dataBonifico) : "In attesa", a?.sepaRef ?? "", ETICHETTE[r.stato]]);
+      i.tid ?? "", i.circuito ?? "", OPERAZIONI[i.operazione ?? "VENDITA"].nome, OPERAZIONI[i.operazione ?? "VENDITA"].originale, i.operazione === "STORNO" ? -i.lordo : i.lordo, a?.disagio ?? "", a?.commissioneTx ?? "", a?.iva ?? "", a?.netto ?? "", a ? fmtG(a.dataBonifico) : "In attesa", a?.sepaRef ?? "", ETICHETTE[r.stato]]);
   }
-  XLSX.utils.book_append_sheet(wb, foglio(hobex, [11, 7, 11, 18, 11, 9, 13, 8, 11, 13, 26, 20]), "Hobex dettaglio");
+  XLSX.utils.book_append_sheet(wb, foglio(hobex, [11, 7, 11, 18, 30, 18, 12, 9, 13, 8, 11, 13, 26, 24]), "Hobex dettaglio");
 
   const bon: unknown[][] = [["Data bonifico", "Riferimento SEPA", "N° transazioni", "Lordo (€)", "Disagio (€)", "Commissioni tx (€)", "IVA (€)", "Netto (€)", "Netto da file SUM (€)", "In banca", "Importo in banca (€)", "Differenza banca (€)"]];
   for (const b of bonifici) bon.push([fmtG(b.dataBonifico), b.sepaRef, b.numeroTx, b.lordo, b.disagio, b.commissioneTx, b.iva, b.netto, b.nettoSum ?? "",
@@ -107,14 +111,14 @@ export function leggiExcel(buf: ArrayBuffer): (string | number | boolean | Date 
 /** Excel del resoconto per periodo. */
 export function creaExcelResoconto(r: import("./resoconto.js").Resoconto, nomeStruttura: (id: string) => string): ArrayBuffer {
   const wb = XLSX.utils.book_new();
-  const intest = ["Tx POS", "Lordo POS (€)", "Commissioni Hobex (€)", "Netto Hobex (€)", "POS non su Slope (€)", "Bonifici ospiti (€)", "Hogast (€)", "Incassato (€)", "Carta su Slope (€)", "Bonifico su Slope (€)", "Differenza (€)", "Righe da sistemare"];
-  const voci = (v: import("./resoconto.js").Voci) => [v.posTx, v.posLordo, v.posCommissioni, v.posNetto, v.posFuoriSlope, v.bonifici, v.hogast, v.incassato, v.slopeCarta, v.slopeBonifico, v.differenza, v.anomalie];
+  const intest = ["Tx POS", "Lordo POS (€)", "Rimborsi POS (€)", "Commissioni Hobex (€)", "Netto Hobex (€)", "POS non su Slope (€)", "Bonifici ospiti (€)", "Hogast (€)", "Incassato (€)", "Carta su Slope (€)", "Bonifico su Slope (€)", "Differenza (€)", "Righe da sistemare"];
+  const voci = (v: import("./resoconto.js").Voci) => [v.posTx, v.posLordo, v.posRimborsi, v.posCommissioni, v.posNetto, v.posFuoriSlope, v.bonifici, v.hogast, v.incassato, v.slopeCarta, v.slopeBonifico, v.differenza, v.anomalie];
   const t: unknown[][] = [[r.raggruppa === "anno" ? "Anno" : r.raggruppa === "mese" ? "Mese" : "Giorno", ...intest]];
   for (const x of r.righe) t.push([x.etichetta, ...voci(x)]);
   t.push(["Totale", ...voci(r.totale)]);
-  XLSX.utils.book_append_sheet(wb, foglio(t, [16, 8, 13, 19, 15, 18, 17, 11, 13, 16, 18, 13, 16]), "Resoconto");
+  XLSX.utils.book_append_sheet(wb, foglio(t, [16, 8, 13, 15, 19, 15, 18, 17, 11, 13, 16, 18, 13, 16]), "Resoconto");
   const s: unknown[][] = [["Struttura", ...intest]];
   for (const x of r.perStruttura) s.push([nomeStruttura(x.propertyId), ...voci(x)]);
-  XLSX.utils.book_append_sheet(wb, foglio(s, [22, 8, 13, 19, 15, 18, 17, 11, 13, 16, 18, 13, 16]), "Per struttura");
+  XLSX.utils.book_append_sheet(wb, foglio(s, [22, 8, 13, 15, 19, 15, 18, 17, 11, 13, 16, 18, 13, 16]), "Per struttura");
   return XLSX.write(wb, { bookType: "xlsx", type: "array" });
 }

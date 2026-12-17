@@ -9,6 +9,18 @@
 //  3. importo vicino ma NON uguale, con legame forte (stessa struttura+giorno o nome ospite) → IMPORTO_DIVERSO
 //  4. resto: incasso senza Slope → MANCA_SU_SLOPE; Slope senza incasso → MANCA_INCASSO / CARTA_SENZA_RISCONTRO
 import { cent, giorniTra, norm } from "./parse.js";
+import { daSistemare } from "./types.js";
+/** Valore con segno di un'operazione: vendite +, rimborsi −, preautorizzazioni 0 (non sono denaro incassato). */
+export function valore(i) {
+    if (i.operazione === "STORNO")
+        return -i.lordo;
+    if (i.operazione === "PREAUT" || i.operazione === "PREAUT_STORNO")
+        return 0;
+    return i.lordo;
+}
+/** Incasso netto di una vendita dopo i rimborsi collegati. */
+export const nettoIncasso = (i) => cent(i.lordo - (i.rimborsato ?? 0));
+const conCollegate = (i) => [i, ...(i.collegate ?? [])];
 const EPS = 0.005;
 /** Un bonifico SEPA arriva entro 1-2 giorni lavorativi: gli ultimi 2 giorni dell'estratto non generano allarmi. */
 const MARGINE_SEPA = 2;
@@ -115,7 +127,7 @@ function riga(stato, incassi, slope, cosaFare, motivo) {
         stato,
         incassi,
         slope,
-        differenza: cent(somma(incassi.map((i) => i.lordo)) - somma(slope.map((s) => s.importo - s.rimborsato))),
+        differenza: cent(somma(incassi.map(valore)) - somma(slope.map((s) => s.importo - s.rimborsato))),
         cosaFare,
         motivo,
     };
@@ -135,6 +147,8 @@ export function riconcilia(incassiGrezzi, slopeRicevuti, imp, assegn = {}) {
             righe.push(riga("ESCLUSO", [i], [], "Nessuna azione: non va registrato su Slope", i.fuoriSlope));
             usatiInc.add(i.key);
         }
+    // 0b. Operazioni POS: rimborsi (Reversal) e preautorizzazioni (Pre-Auth, Capture, Pre-Auth Reversal)
+    consolidaPos(incassi, usatiInc, righe, slopeTutti, usatiSlope, imp);
     const metodiPer = { HOBEX: imp.metodiCarta, BANCA: imp.metodiBonifico, HOGAST: imp.metodiHogast };
     const finestraPer = (f) => (f === "HOBEX" ? imp.finestraCartaGiorni : imp.finestraBonificoGiorni);
     const compatibile = (i, s) => {
@@ -162,7 +176,7 @@ export function riconcilia(incassiGrezzi, slopeRicevuti, imp, assegn = {}) {
         if (usatiInc.has(i.key))
             continue;
         for (const s of slopeTutti)
-            if (compatibile(i, s) && uguali(i.lordo, netto(s)))
+            if (compatibile(i, s) && uguali(nettoIncasso(i), netto(s)))
                 coppie.push({ i, s, p: punteggio(i, s) });
     }
     coppie.sort((a, b) => a.p - b.p);
@@ -175,32 +189,32 @@ export function riconcilia(incassiGrezzi, slopeRicevuti, imp, assegn = {}) {
             ? (i.accredito ? `Niente. Netto ${euro(i.accredito.netto)} bonificato il ${fmtG(i.accredito.dataBonifico)}` : "Niente. Accredito Hobex non ancora nel file Settlement")
             : "Niente, tutto corrisponde al centesimo";
         const motivo = nomeCoincide(i.descrizione, s.ospite) ? "Stesso importo al centesimo e nome ospite nella causale" : "Stesso importo al centesimo, data vicina" + (i.propertyId ? " e stessa struttura" : "");
-        righe.push(riga("OK", [i], [s], cosa, motivo));
+        righe.push(riga("OK", conCollegate(i), [s], cosa, motivo));
     }
     // 2a. Più scontrini POS = un pagamento Slope
     for (const s of slopeTutti) {
         if (usatiSlope.has(s.paymentId))
             continue;
         const cand = incassi
-            .filter((i) => i.fonte === "HOBEX" && !usatiInc.has(i.key) && compatibile(i, s) && i.lordo < netto(s) && i.giorno === s.giorno)
+            .filter((i) => i.fonte === "HOBEX" && !usatiInc.has(i.key) && compatibile(i, s) && nettoIncasso(i) < netto(s) && i.giorno === s.giorno)
             .sort((a, b) => punteggio(a, s) - punteggio(b, s));
-        const gruppo = sottoinsiemeSomma(cand, (x) => x.lordo, netto(s), 4);
+        const gruppo = sottoinsiemeSomma(cand, nettoIncasso, netto(s), 4);
         if (gruppo) {
             gruppo.forEach((i) => usatiInc.add(i.key));
             usatiSlope.add(s.paymentId);
-            righe.push(riga("OK", gruppo, [s], "Niente: più transazioni POS registrate come un unico pagamento", `${gruppo.length} transazioni POS = 1 pagamento Slope (somma al centesimo)`));
+            righe.push(riga("OK", gruppo.flatMap(conCollegate), [s], "Niente: più transazioni POS registrate come un unico pagamento", `${gruppo.length} transazioni POS = 1 pagamento Slope (somma al centesimo)`));
         }
     }
     // 2b. Uno scontrino POS = più pagamenti Slope
     for (const i of incassi) {
         if (usatiInc.has(i.key) || i.fonte !== "HOBEX")
             continue;
-        const cand = slopeTutti.filter((s) => compatibile(i, s) && netto(s) < i.lordo && s.giorno === i.giorno).sort((a, b) => punteggio(i, a) - punteggio(i, b));
-        const gruppo = sottoinsiemeSomma(cand, netto, i.lordo, 3);
+        const cand = slopeTutti.filter((s) => compatibile(i, s) && netto(s) < nettoIncasso(i) && s.giorno === i.giorno).sort((a, b) => punteggio(i, a) - punteggio(i, b));
+        const gruppo = sottoinsiemeSomma(cand, netto, nettoIncasso(i), 3);
         if (gruppo) {
             usatiInc.add(i.key);
             gruppo.forEach((s) => usatiSlope.add(s.paymentId));
-            righe.push(riga("OK", [i], gruppo, "Niente: un incasso POS diviso su più pagamenti Slope", `1 transazione POS = ${gruppo.length} pagamenti Slope (somma al centesimo)`));
+            righe.push(riga("OK", conCollegate(i), gruppo, "Niente: un incasso POS diviso su più pagamenti Slope", `1 transazione POS = ${gruppo.length} pagamenti Slope (somma al centesimo)`));
         }
     }
     // 3. Importo diverso (mai OK): serve un legame forte
@@ -211,8 +225,8 @@ export function riconcilia(incassiGrezzi, slopeRicevuti, imp, assegn = {}) {
         for (const s of slopeTutti) {
             if (!compatibile(i, s))
                 continue;
-            const d = Math.abs(i.lordo - netto(s));
-            const limite = Math.min(imp.tolleranzaDiffEuro, (Math.max(i.lordo, netto(s)) * imp.tolleranzaDiffPerc) / 100);
+            const d = Math.abs(nettoIncasso(i) - netto(s));
+            const limite = Math.min(imp.tolleranzaDiffEuro, (Math.max(nettoIncasso(i), netto(s)) * imp.tolleranzaDiffPerc) / 100);
             if (d > limite)
                 continue;
             // POS: stessa struttura, stesso giorno e registrazione su Slope entro 90 minuti dalla transazione
@@ -228,15 +242,15 @@ export function riconcilia(incassiGrezzi, slopeRicevuti, imp, assegn = {}) {
             continue;
         usatiInc.add(i.key);
         usatiSlope.add(s.paymentId);
-        const diff = cent(i.lordo - netto(s));
-        righe.push(riga("IMPORTO_DIVERSO", [i], [s], `Differenza di ${euro(Math.abs(diff))}: ${diff > 0 ? "incassato più di quanto registrato" : "incassato meno di quanto registrato"}`, i.fonte === "HOBEX" ? "Stessa struttura, stesso giorno, registrato entro 90 minuti, importo vicino ma non uguale" : "Nome ospite nella causale, importo vicino ma non uguale"));
+        const diff = cent(nettoIncasso(i) - netto(s));
+        righe.push(riga("IMPORTO_DIVERSO", conCollegate(i), [s], `Differenza di ${euro(Math.abs(diff))}: ${diff > 0 ? "incassato più di quanto registrato" : "incassato meno di quanto registrato"}`, i.fonte === "HOBEX" ? "Stessa struttura, stesso giorno, registrato entro 90 minuti, importo vicino ma non uguale" : "Nome ospite nella causale, importo vicino ma non uguale"));
     }
     // 4a. Incassi rimasti
     for (const i of incassi) {
         if (usatiInc.has(i.key))
             continue;
         const senzaTid = i.fonte === "HOBEX" && !terminale(imp, i.tid);
-        righe.push(riga("MANCA_SU_SLOPE", [i], [], `Registrare ${euro(i.lordo)} su Slope` + (senzaTid ? " (prima registra il POS nelle impostazioni)" : ""), "Nessun pagamento Slope con lo stesso importo al centesimo"));
+        righe.push(riga("MANCA_SU_SLOPE", conCollegate(i), [], `Registrare ${euro(nettoIncasso(i))} su Slope` + (senzaTid ? " (prima registra il POS nelle impostazioni)" : ""), "Nessun pagamento Slope con lo stesso importo al centesimo"));
     }
     // 4b. Pagamenti Slope rimasti, solo dove abbiamo dati reali per confrontare
     const coperture = { HOBEX: copertura(incassi, "HOBEX"), BANCA: copertura(incassi, "BANCA"), HOGAST: copertura(incassi, "HOGAST") };
@@ -255,12 +269,87 @@ export function riconcilia(incassiGrezzi, slopeRicevuti, imp, assegn = {}) {
         else
             nonControllati.push(s);
     }
-    const ordine = { MANCA_SU_SLOPE: 0, MANCA_INCASSO: 1, IMPORTO_DIVERSO: 2, CARTA_SENZA_RISCONTRO: 3, OK: 4, ESCLUSO: 5 };
+    const ordine = { MANCA_SU_SLOPE: 0, MANCA_INCASSO: 1, RIMBORSO_DA_REGISTRARE: 2, IMPORTO_DIVERSO: 3, CARTA_SENZA_RISCONTRO: 4, PREAUT_APERTA: 5, OK: 6, RIMBORSATO: 7, PREAUT_CHIUSA: 8, ESCLUSO: 9 };
     righe.sort((a, b) => ordine[a.stato] - ordine[b.stato] || dataRiga(b).localeCompare(dataRiga(a)));
     return { righe, nonControllati, coperture, incassi };
 }
 export function dataRiga(r) {
     return r.incassi[0]?.giorno ?? r.slope[0]?.giorno ?? "";
+}
+// ---------- operazioni POS: rimborsi e preautorizzazioni ----------
+const istante = (i) => Date.parse(`${i.giorno}T00:00:00Z`) / 60000 + (i.minuti ?? 0);
+const stessaCarta = (a, b) => a.tid === b.tid && (!a.pan || !b.pan || a.pan === b.pan);
+const ora2 = (m) => (m === null ? "" : ` alle ${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`);
+/**
+ * Collega le operazioni POS tra loro prima dell'abbinamento con Slope:
+ * - Reversal → alla vendita (Authorization/Capture) della stessa carta e terminale, precedente, con importo residuo sufficiente;
+ * - Pre-Auth → al suo Capture (diventa incasso) oppure al suo Pre-Auth Reversal (restituita) oppure resta aperta.
+ * Le vendite rimborsate per intero non si cercano su Slope come incassi: si controlla che il rimborso sia registrato.
+ */
+function consolidaPos(incassi, usatiInc, righe, slopeTutti, usatiSlope, imp) {
+    const pos = incassi.filter((i) => i.fonte === "HOBEX" && !usatiInc.has(i.key)).sort((a, b) => istante(a) - istante(b));
+    const op = (i) => i.operazione ?? "VENDITA";
+    const vendite = pos.filter((i) => op(i) === "VENDITA" || op(i) === "CAPTURE");
+    for (const v of vendite) {
+        v.rimborsato = 0;
+        v.collegate = [];
+    }
+    // Rimborsi (Reversal)
+    for (const s of pos.filter((i) => op(i) === "STORNO")) {
+        const cand = vendite.filter((v) => stessaCarta(v, s) && istante(v) <= istante(s) && v.lordo - (v.rimborsato ?? 0) >= s.lordo - EPS);
+        const esatto = cand.filter((v) => uguali(v.lordo - (v.rimborsato ?? 0), s.lordo));
+        const v = (esatto.length ? esatto : cand).sort((a, b) => istante(b) - istante(a))[0];
+        usatiInc.add(s.key);
+        if (v) {
+            v.rimborsato = cent((v.rimborsato ?? 0) + s.lordo);
+            v.collegate.push(s);
+            continue;
+        }
+        righe.push(riga("RIMBORSO_DA_REGISTRARE", [s], [], `Controlla su Slope che il rimborso di ${euro(s.lordo)} sia registrato sul pagamento originale`, `Rimborso POS del ${fmtG(s.giorno)}${ora2(s.minuti)}: la vendita originale non è nei file caricati (giorno precedente al periodo?)`));
+    }
+    // Preautorizzazioni (Pre-Auth)
+    const restituzioni = pos.filter((i) => op(i) === "PREAUT_STORNO");
+    for (const p of pos.filter((i) => op(i) === "PREAUT")) {
+        usatiInc.add(p.key);
+        const capture = vendite.filter((c) => op(c) === "CAPTURE" && stessaCarta(c, p) && istante(c) >= istante(p) && !c.collegate.some((x) => x.operazione === "PREAUT"))
+            .sort((a, b) => istante(a) - istante(b))[0];
+        if (capture) {
+            capture.collegate.unshift(p);
+            continue;
+        }
+        const rest = restituzioni.filter((r) => !usatiInc.has(r.key) && stessaCarta(r, p) && istante(r) >= istante(p)).sort((a, b) => Math.abs(a.lordo - p.lordo) - Math.abs(b.lordo - p.lordo) || istante(a) - istante(b))[0];
+        if (rest) {
+            usatiInc.add(rest.key);
+            righe.push(riga("PREAUT_CHIUSA", [p, rest], [], "Nessuna azione: l'importo bloccato è stato restituito al cliente", `Preautorizzazione del ${fmtG(p.giorno)} restituita il ${fmtG(rest.giorno)}`));
+            continue;
+        }
+        righe.push(riga("PREAUT_APERTA", [p], [], `Importo di ${euro(p.lordo)} solo bloccato sulla carta: incassalo (Capture) o restituiscilo. Su Slope non va registrato come pagamento finché non è incassato`, `Preautorizzazione del ${fmtG(p.giorno)}${ora2(p.minuti)} senza Capture né restituzione nei file caricati`));
+    }
+    for (const r of restituzioni)
+        if (!usatiInc.has(r.key)) {
+            usatiInc.add(r.key);
+            righe.push(riga("PREAUT_CHIUSA", [r], [], "Nessuna azione: preautorizzazione restituita al cliente", "La preautorizzazione d'origine è precedente ai file caricati"));
+        }
+    // Vendite rimborsate per intero
+    for (const v of vendite) {
+        if (nettoIncasso(v) > EPS)
+            continue;
+        usatiInc.add(v.key);
+        const s = slopeTutti.filter((p) => !usatiSlope.has(p.paymentId) && imp.metodiCarta.includes(p.metodo) && (!v.propertyId || p.propertyId === v.propertyId)
+            && Math.abs(giorniTra(v.giorno, p.giorno)) <= imp.finestraCartaGiorni && uguali(p.importo, v.lordo))
+            .sort((a, b) => b.rimborsato - a.rimborsato)[0];
+        if (s && s.rimborsato >= v.lordo - EPS) {
+            usatiSlope.add(s.paymentId);
+            righe.push(riga("RIMBORSATO", conCollegate(v), [s], "Nessuna azione: pagamento rimborsato, registrato anche su Slope", "Vendita e rimborso POS dello stesso importo; su Slope il pagamento risulta rimborsato"));
+        }
+        else if (s) {
+            usatiSlope.add(s.paymentId);
+            righe.push(riga("RIMBORSO_DA_REGISTRARE", conCollegate(v), [s], `Su Slope il pagamento di ${euro(s.importo)} risulta ancora incassato: registra il rimborso di ${euro(v.lordo)}`, "Il POS ha rimborsato l'intero importo, Slope no"));
+        }
+        else {
+            righe.push(riga("RIMBORSATO", conCollegate(v), [], "Nessuna azione: vendita e rimborso si annullano e su Slope non c'è un pagamento da correggere", "Vendita rimborsata per intero al POS"));
+        }
+    }
 }
 export function quadratura(r, slope, imp) {
     const giorniPos = new Set(r.incassi.filter((i) => i.fonte === "HOBEX").map((i) => i.giorno));
@@ -275,9 +364,9 @@ export function quadratura(r, slope, imp) {
         return q;
     };
     for (const i of r.incassi)
-        if (i.fonte === "HOBEX" && i.propertyId && !i.fuoriSlope) {
+        if (i.fonte === "HOBEX" && i.propertyId && !i.fuoriSlope && (i.operazione ?? "VENDITA") !== "STORNO" && valore(i) !== 0) {
             const q = prendi(i.giorno, i.propertyId);
-            q.posLordo += Math.round(i.lordo * 100);
+            q.posLordo += Math.round(nettoIncasso(i) * 100);
             q.posTx++;
         }
     const props = new Set([...mappa.values()].map((q) => q.propertyId));
@@ -291,7 +380,7 @@ export function quadratura(r, slope, imp) {
         q.posLordo /= 100;
         q.slopeCarta /= 100;
         q.differenza = cent(q.posLordo - q.slopeCarta);
-        q.aperte = r.righe.filter((x) => x.stato !== "OK" && x.stato !== "ESCLUSO" && dataRiga(x) === q.giorno &&
+        q.aperte = r.righe.filter((x) => daSistemare(x.stato) && dataRiga(x) === q.giorno &&
             (x.incassi.some((i) => i.fonte === "HOBEX" && i.propertyId === q.propertyId) || x.slope.some((s) => s.propertyId === q.propertyId && imp.metodiCarta.includes(s.metodo)))).length;
     }
     return [...mappa.values()].sort((a, b) => b.giorno.localeCompare(a.giorno) || a.propertyId.localeCompare(b.propertyId));
@@ -327,7 +416,7 @@ export function bonificiHobex(incassi, riepiloghi) {
         const sum = riepiloghi.filter((r) => r.sepaRef === ref);
         const nettoSum = sum.length ? somma(sum.map((r) => r.netto)) : null;
         const netto = tx.length ? somma(tx.map((t) => t.accredito.netto)) : (nettoSum ?? 0);
-        const lordo = tx.length ? somma(tx.map((t) => t.lordo)) : somma(sum.map((r) => r.lordo));
+        const lordo = tx.length ? somma(tx.map(valore)) : somma(sum.map((r) => r.lordo));
         const disagio = tx.length ? somma(tx.map((t) => t.accredito.disagio)) : somma(sum.map((r) => r.disagio));
         const commissioneTx = tx.length ? somma(tx.map((t) => t.accredito.commissioneTx)) : somma(sum.map((r) => r.commissioneTx));
         const iva = tx.length ? somma(tx.map((t) => t.accredito.iva)) : somma(sum.map((r) => r.iva));
@@ -353,18 +442,19 @@ export function bonificiHobex(incassi, riepiloghi) {
 export function controlliHobex(incassi, riepiloghi, bonifici, imp) {
     const out = [];
     for (const i of incassi) {
-        if (i.fonte !== "HOBEX" || !i.accredito)
+        if (i.fonte !== "HOBEX" || !i.accredito || valore(i) === 0)
             continue;
         const a = i.accredito;
         const calcolato = cent(i.lordo - a.disagio - a.commissioneTx - a.iva);
-        if (!uguali(calcolato, a.netto))
+        // i rimborsi possono essere scritti con il segno meno: si confrontano i valori assoluti
+        if (!uguali(calcolato, a.netto) && !(i.operazione === "STORNO" && uguali(Math.abs(cent(Math.abs(a.netto))), Math.abs(cent(i.lordo - Math.abs(a.disagio) - Math.abs(a.commissioneTx) - Math.abs(a.iva))))))
             out.push({
                 tipo: "ARITMETICA", giorno: i.giorno, riferimento: `${i.descrizione} · ${euro(i.lordo)}`,
                 atteso: calcolato, trovato: a.netto, differenza: cent(a.netto - calcolato),
                 spiegazione: "Nel file Settlement lordo − disagio − commissione − IVA non dà il netto bonificato.",
                 passi: ["Apri il file Settlement di quel giorno e trova la riga (stesso terminale, ora e importo).", "Rifai il conto: lordo − Disagio − TxFee − TAX.", "Se il conto non torna, scrivi a Hobex indicando terminale, data/ora, importo e riferimento SEPA."],
             });
-        const att = commissioneAttesa(imp, i);
+        const att = i.operazione === "STORNO" ? null : commissioneAttesa(imp, i);
         const reale = cent(a.disagio + a.commissioneTx);
         if (att !== null && reale - att > EPS)
             out.push({

@@ -1,5 +1,15 @@
 // Tipi di dominio della piattaforma di riconciliazione Alpstay.
 // Regola: gli ID ricevuti da Slope / La Scatola non vengono mai modificati.
+export const OPERAZIONI = {
+    VENDITA: { nome: "Transazione incassata", originale: "Authorization", incasso: true },
+    CAPTURE: { nome: "Preautorizzazione incassata", originale: "Capture", incasso: true },
+    PREAUT: { nome: "Preautorizzazione (importo bloccato)", originale: "Pre-Auth", incasso: false },
+    PREAUT_STORNO: { nome: "Preautorizzazione restituita", originale: "Pre-Auth Reversal", incasso: false },
+    STORNO: { nome: "Pagamento rimborsato", originale: "Reversal", incasso: false },
+};
+/** Stati che richiedono un intervento (gli altri sono informativi: OK, rimborsato, preautorizzazione restituita, escluso). */
+export const STATI_DA_SISTEMARE = ["MANCA_SU_SLOPE", "MANCA_INCASSO", "RIMBORSO_DA_REGISTRARE", "IMPORTO_DIVERSO", "CARTA_SENZA_RISCONTRO", "PREAUT_APERTA"];
+export const daSistemare = (s) => STATI_DA_SISTEMARE.includes(s);
 export const ACADIA = "11111111-1111-4111-8111-111111111111";
 export const HARTMANN = "22222222-2222-4222-8222-222222222222";
 export const SASLONG = "33333333-3333-4333-8333-333333333333";
