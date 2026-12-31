@@ -124,34 +124,64 @@ export function creaExcelResoconto(r: import("./resoconto.js").Resoconto, nomeSt
 }
 
 const METODO: Record<string, string> = { CREDIT_CARD: "Carta", BANK_TRANSFER: "Bonifico", PAYPAL: "PayPal", CASH: "Contanti" };
-const STATO_CAPARRA: Record<string, string> = { APERTA: "Aperta", FISCALIZZATA: "Fiscalizzata", RIMBORSATA: "Rimborsata", DA_VERIFICARE: "Da verificare" };
+const TIPO_DOC_X: Record<string, string> = { INVOICE: "Fattura", RECEIPT: "Ricevuta" };
+const CASE_X = ["22222222-2222-4222-8222-222222222222", "11111111-1111-4111-8111-111111111111", "33333333-3333-4333-8333-333333333333"];
 
-/** Excel delle caparre: un foglio per stato (aperte, fiscalizzate, rimborsate) e il riepilogo per struttura. */
+/**
+ * Excel delle caparre: defalcate per giorno e struttura (come la tabella mensile della contabilità),
+ * dettaglio delle fiscalizzate, aperte alla data (recenti e oltre un anno), da verificare, rimborsate.
+ */
 export function creaExcelCaparre(e: import("./caparre.js").ElencoCaparre, nomeStruttura: (id: string) => string): ArrayBuffer {
+  type C = import("./caparre.js").Caparra;
   const wb = XLSX.utils.book_new();
-  const intest = ["Data pagamento", "Struttura", "Importo (€)", "Rimborsato (€)", "Netto (€)", "Metodo", "Tipo", "N° prenotazione", "Intestatario", "Stato al " + fmtG(e.a), "Documento", "Data documento", "Fiscalizzata dopo il", "ID pagamento Slope"];
-  const riga = (c: import("./caparre.js").Caparra) => [
-    fmtG(c.giorno), nomeStruttura(c.propertyId), c.importo, c.rimborsato, c.netto, METODO[c.metodo] ?? c.metodo, c.tipo === "DEPOSIT" ? "Deposito" : "Caparra",
-    c.numeroPrenotazione ?? "", c.ospite ?? "", STATO_CAPARRA[c.stato], c.documento ? `${c.documento.tipo === "INVOICE" ? "Fattura" : c.documento.tipo === "RECEIPT" ? "Ricevuta" : c.documento.tipo} ${c.documento.numero}` : "",
-    c.documento ? fmtG(c.documento.data) : "", c.fiscalizzataDopo ? fmtG(c.fiscalizzataDopo) : "", c.paymentId,
-  ];
-  const larg = [14, 20, 12, 14, 12, 10, 10, 15, 26, 18, 18, 14, 18, 38];
-  for (const [stato, nome] of [["APERTA", "Aperte"], ["FISCALIZZATA", "Fiscalizzate"], ["DA_VERIFICARE", "Da verificare"], ["RIMBORSATA", "Rimborsate"]] as const) {
-    const l = e.caparre.filter((c) => c.stato === stato);
-    if ((stato === "RIMBORSATA" || stato === "DA_VERIFICARE") && !l.length) continue;
-    const t: unknown[][] = [intest, ...l.map(riga)];
-    t.push(["Totale", `${l.length} ${l.length === 1 ? "caparra" : "caparre"}`, l.reduce((s, c) => s + c.importo, 0), l.reduce((s, c) => s + c.rimborsato, 0), l.reduce((s, c) => s + c.netto, 0)]);
-    XLSX.utils.book_append_sheet(wb, foglio(t, larg), nome);
+  const r2 = (n: number) => Math.round(n * 100) / 100;
+  const somma = (l: C[]) => r2(l.reduce((s, c) => s + c.netto, 0));
+  const case_ = e.propertyId ? [e.propertyId] : CASE_X;
+  const fi = e.caparre.filter((c) => c.stato === "FISCALIZZATA");
+  const annoPrima = (() => { const d = new Date(`${e.a}T12:00:00Z`); d.setUTCDate(d.getUTCDate() - 365); return d.toISOString().slice(0, 10); })();
+  const apTutte = e.caparre.filter((c) => c.stato === "APERTA");
+
+  // 1. defalcate per giorno: tutti i giorni del periodo, una colonna per casa
+  const m: unknown[][] = [["Data documento", ...case_.map(nomeStruttura), ...(case_.length > 1 ? ["Totale"] : [])]];
+  for (let g = e.da; g <= e.a; ) {
+    const v = case_.map((p) => somma(fi.filter((c) => c.documento!.data === g && c.propertyId === p)));
+    m.push([fmtG(g), ...v, ...(case_.length > 1 ? [r2(v.reduce((s, x) => s + x, 0))] : [])]);
+    const d = new Date(`${g}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + 1); g = d.toISOString().slice(0, 10);
   }
-  const strutture = [...new Set(e.caparre.map((c) => c.propertyId))];
-  const r: unknown[][] = [["Struttura", "Aperte (n)", "Aperte netto (€)", "Fiscalizzate (n)", "Fiscalizzate netto (€)", "Rimborsate (n)"]];
-  for (const p of strutture) {
-    const l = e.caparre.filter((c) => c.propertyId === p);
-    const s = (st: string) => l.filter((c) => c.stato === st);
-    r.push([nomeStruttura(p), s("APERTA").length, s("APERTA").reduce((a, c) => a + c.netto, 0), s("FISCALIZZATA").length, s("FISCALIZZATA").reduce((a, c) => a + c.netto, 0), s("RIMBORSATA").length]);
+  const tot = case_.map((p) => somma(fi.filter((c) => c.propertyId === p)));
+  m.push([`Totale ${fmtG(e.da)} – ${fmtG(e.a)}`, ...tot, ...(case_.length > 1 ? [r2(tot.reduce((s, x) => s + x, 0))] : [])]);
+  XLSX.utils.book_append_sheet(wb, foglio(m, [22, ...case_.map(() => 22), 14]), "Defalcate per giorno");
+
+  // 2. dettaglio fiscalizzate
+  const df: unknown[][] = [["Data documento", "Documento", "Struttura", "Caparra scalata (€)", "Pagata il", "Metodo", "N° prenotazione", "Intestatario", "ID pagamento Slope"]];
+  for (const c of fi) df.push([fmtG(c.documento!.data), `${TIPO_DOC_X[c.documento!.tipo] ?? c.documento!.tipo} ${c.documento!.numero}`, nomeStruttura(c.propertyId), c.netto, fmtG(c.giorno), METODO[c.metodo] ?? c.metodo, c.numeroPrenotazione ?? "", c.ospite ?? "", c.paymentId]);
+  df.push(["Totale", `${fi.length} caparre`, "", somma(fi)]);
+  XLSX.utils.book_append_sheet(wb, foglio(df, [14, 16, 20, 16, 12, 10, 15, 26, 38]), "Fiscalizzate dettaglio");
+
+  // 3. aperte alla data
+  const intestA = ["Pagata il", "Struttura", "Importo (€)", "Rimborsato (€)", "Netto (€)", "Metodo", "N° prenotazione", "Intestatario", "Scalata dopo il", "ID pagamento Slope"];
+  const rigaA = (c: C) => [fmtG(c.giorno), nomeStruttura(c.propertyId), c.importo, c.rimborsato, c.netto, METODO[c.metodo] ?? c.metodo, c.numeroPrenotazione ?? "", c.ospite ?? "", c.fiscalizzataDopo ? fmtG(c.fiscalizzataDopo) : "", c.paymentId];
+  const largA = [12, 20, 12, 14, 12, 10, 15, 26, 14, 38];
+  const foglioA = (l: C[], nome: string) => {
+    const t: unknown[][] = [intestA, ...l.map(rigaA), ["Totale", `${l.length} caparre`, r2(l.reduce((s, c) => s + c.importo, 0)), r2(l.reduce((s, c) => s + c.rimborsato, 0)), somma(l)]];
+    XLSX.utils.book_append_sheet(wb, foglio(t, largA), nome);
+  };
+  foglioA(apTutte.filter((c) => c.giorno >= annoPrima), `Aperte al ${fmtG(e.a).replace(/\//g, "-")}`);
+  const vecchie = apTutte.filter((c) => c.giorno < annoPrima);
+  if (vecchie.length) foglioA(vecchie, "Aperte oltre un anno");
+  const dv = e.caparre.filter((c) => c.stato === "DA_VERIFICARE");
+  if (dv.length) foglioA(dv, "Da verificare");
+  const ri = e.caparre.filter((c) => c.stato === "RIMBORSATA");
+  if (ri.length) foglioA(ri, "Rimborsate");
+
+  // 4. riepilogo
+  const r: unknown[][] = [["Struttura", "Fiscalizzate nel periodo (n)", "Fiscalizzate (€)", `Aperte al ${fmtG(e.a)} (n)`, "Aperte (€)", "di cui oltre un anno (€)"]];
+  for (const p of case_) {
+    const f = fi.filter((c) => c.propertyId === p), a = apTutte.filter((c) => c.propertyId === p);
+    r.push([nomeStruttura(p), f.length, somma(f), a.length, somma(a), somma(a.filter((c) => c.giorno < annoPrima))]);
   }
-  for (const pr of e.problemi ?? []) r.push([], [`ATTENZIONE: ${pr}`]);
-  r.push([], [`Caparre pagate dal ${fmtG(e.da)} al ${fmtG(e.a)}; stato ${e.statoAllaData ? `al ${fmtG(e.a)} (data di emissione dei documenti fiscali)` : `all'ultimo aggiornamento dei dati (${e.letto})`}. Letto il ${e.letto}.`]);
-  XLSX.utils.book_append_sheet(wb, foglio(r, [24, 12, 18, 16, 22, 15]), "Riepilogo");
+  r.push([], [`Fiscalizzate = caparre scalate in ricevute e fatture emesse dal ${fmtG(e.da)} al ${fmtG(e.a)}, per data del documento. Aperte = caparre incassate fino al ${fmtG(e.a)} senza documento emesso entro quella data. Letto da La Scatola il ${e.letto}.`]);
+  for (const pr of e.problemi ?? []) r.push([`ATTENZIONE: ${pr}`]);
+  XLSX.utils.book_append_sheet(wb, foglio(r, [24, 24, 16, 20, 14, 22]), "Riepilogo");
   return XLSX.write(wb, { bookType: "xlsx", type: "array" });
 }

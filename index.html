@@ -196,16 +196,16 @@ main{min-width:0}
   </style>
   <section class="pagina" id="p-caparre" hidden>
     <h1>Caparre</h1>
-    <p class="intro">Caparre pagate dagli ospiti prima dell'arrivo, per struttura e periodo: quelle ancora <b>aperte</b> (incassate senza documento fiscale) e quelle già <b>fiscalizzate</b> (finite in una ricevuta o fattura). Lo stato è calcolato alla data «al»: per la lista di fine mese scegli il mese, anche se la apri qualche giorno dopo.</p>
+    <p class="intro"><b>Fiscalizzate (defalcate)</b>: caparre scalate in ricevute e fatture emesse dal … al …, per giorno del documento, come la tabella mensile della contabilità. <b>Aperte</b>: caparre incassate fino alla data «al» e non ancora scalate in un documento, qualunque sia il mese di pagamento. Lo stato è calcolato alla data scelta, anche se apri la lista qualche giorno dopo.</p>
     <form class="rsel" id="formCaparre">
       <label>Struttura<select id="capStruttura"></select></label>
-      <label>Dal<input type="date" id="capDa" required></label>
-      <label>al<input type="date" id="capA" required></label>
+      <label>Documenti dal<input type="date" id="capDa" required></label>
+      <label>al (e aperte al)<input type="date" id="capA" required></label>
       <div class="seg" role="group" aria-label="Periodo rapido"><button type="button" data-cper="mese-scorso">Mese scorso</button><button type="button" data-cper="mese">Questo mese</button><button type="button" data-cper="anno">Da inizio anno</button></div>
       <button class="primario" type="submit" id="btnCaparre">Mostra caparre</button>
       <button type="button" id="btnExcelCaparre">Scarica Excel</button>
     </form>
-    <p class="nota solo-github">Su questa pagina i dati arrivano dal file aggiornato due volte al giorno: solo gli ultimi 62 giorni, carta e bonifico, stato all'ultimo aggiornamento. Per periodi più lunghi e lo stato esatto a fine mese apri la piattaforma da claude.ai (lettura in diretta da La Scatola).</p>
+    <p class="nota solo-github">La lista delle caparre legge La Scatola in diretta: aprila dalla piattaforma su claude.ai.</p>
     <div id="capCorpo"><p class="vuoto">Scegli struttura e periodo, poi «Mostra caparre».</p></div>
   </section>
 

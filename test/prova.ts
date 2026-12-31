@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { decodifica, leggiCsv, leggiHobex, unisciHobex, proponiMappatura, leggiMovimenti, dataOraRoma, importo } from "../src/parse.js";
 import { riconcilia, bonificiHobex, controlliHobex, quadratura } from "../src/match.js";
 import { calcolaResoconto } from "../src/resoconto.js";
-import { caparreDaFeed, leggiCaparre, statoCaparra, totali } from "../src/caparre.js";
+import { defalcatePerGiorno, leggiCaparre, statoCaparra, vecchia } from "../src/caparre.js";
 import { IMPOSTAZIONI_DEFAULT, migraImpostazioni, type Incasso, type PagamentoSlope, type RiepilogoHobex } from "../src/types.js";
 
 let errori = 0;
@@ -159,53 +159,59 @@ verifica(qo.posLordo === 490, `quadratura: incassi POS netti 70 + 420 + 0 + 0 = 
   verifica(dopo.stato === "APERTA" && dopo.fiscalizzataDopo === "2026-12-06", "a fine novembre era aperta, fiscalizzata il 6 dicembre");
   verifica(statoCaparra({ netto: 500 }, [{ ...ric, annullato: true }], "2026-12-31").stato === "APERTA", "documento annullato non chiude la caparra");
   verifica(statoCaparra({ netto: 0 }, [], "2026-12-31").stato === "RIMBORSATA", "caparra rimborsata per intero → rimborsata");
-  const base = { minuti: null, rimborsato: 0, metodo: "CREDIT_CARD", incassato: true };
-  const feed: PagamentoSlope[] = [
-    { ...base, paymentId: "c1", propertyId: "S", giorno: "2026-11-05", importo: 300, tipo: "EARNEST", orderId: null },
-    { ...base, paymentId: "c2", propertyId: "S", giorno: "2026-11-20", importo: 200.1, tipo: "EARNEST", orderId: "o2", numeroPrenotazione: 42 },
-    { ...base, paymentId: "c3", propertyId: "A", giorno: "2026-11-21", importo: 99, tipo: "EARNEST", orderId: null },
-    { ...base, paymentId: "s1", propertyId: "S", giorno: "2026-11-22", importo: 800, tipo: "BALANCE", orderId: "o2" },
-    { ...base, paymentId: "c4", propertyId: "S", giorno: "2026-12-01", importo: 50, tipo: "EARNEST", orderId: null },
-  ];
-  const e = caparreDaFeed(feed, "S", "2026-11-01", "2026-11-30", "oggi");
-  verifica(e.caparre.length === 2 && e.caparre.every((c) => c.propertyId === "S" && c.tipo === "EARNEST"), "elenco: solo caparre della struttura e del periodo (saldi esclusi)");
-  verifica(totali(e.caparre.filter((c) => c.stato === "APERTA")).netto === 300 && e.caparre.find((c) => c.paymentId === "c2")?.stato === "FISCALIZZATA", "dal file: senza ordine → aperta, con ordine → fiscalizzata");
 }
 
-// caparre in diretta con La Scatola che rifiuta alcune letture
+// caparre in diretta: defalcate per data del documento, aperte alla data, La Scatola che rifiuta alcune letture
 {
   const err = () => Object.assign(new Error("Invalid input"), { code: "tool_error" });
-  const pag = [
-    { payment_id: "p1", property_id: "S", date: "2026-11-03T09:00:00+00:00", amount: 100, refunded_amount: 0, type: "EARNEST", method: "CREDIT_CARD", order_id: null },
-    { payment_id: "p2", property_id: "S", date: "2026-11-10T09:00:00+00:00", amount: 200, refunded_amount: 0, type: "EARNEST", method: "CREDIT_CARD", order_id: null },
-    { payment_id: "p3", property_id: "S", date: "2026-11-20T09:00:00+00:00", amount: 300, refunded_amount: 0, type: "EARNEST", method: "CREDIT_CARD", order_id: "o3" },
-    { payment_id: "p4", property_id: "S", date: "2026-11-25T09:00:00+00:00", amount: 400, refunded_amount: 0, type: "EARNEST", method: "CREDIT_CARD", order_id: "o4" },
+  const S = "33333333-3333-4333-8333-333333333333", H = "22222222-2222-4222-8222-222222222222";
+  const docs = [
+    { fiscal_document_id: "d1", property_id: H, document_type: "INVOICE", number: "121H", issue_date: "2026-11-01", is_voided: false },
+    { fiscal_document_id: "d2", property_id: S, document_type: "RECEIPT", number: "2249-0001", issue_date: "2026-11-04", is_voided: false },
+    { fiscal_document_id: "d3", property_id: S, document_type: "RECEIPT", number: "X", issue_date: "2026-11-10", is_voided: true },
+    { fiscal_document_id: "d4", property_id: S, document_type: "INVOICE", number: "130S", issue_date: "2026-12-05", is_voided: false },
+    { fiscal_document_id: "d5", property_id: S, document_type: "INVOICE", number: "131S", issue_date: "2026-12-06", is_voided: false },
   ];
-  let primaVolta = true;
+  const leg = (doc: string, pay: string, prop: string, date: string, amount: number, type = "EARNEST") => ({ fiscal_document_id: doc, payment_id: pay, property_id: prop, date, amount, refunded_amount: 0, type, method: "CREDIT_CARD", is_collected: true });
+  const legami = [
+    leg("d1", "p1", H, "2026-10-25T09:00:00+00:00", 711.8),
+    leg("d2", "p2", S, "2026-09-11T09:00:00+00:00", 177.93), leg("d2", "p3", S, "2026-10-23T09:00:00+00:00", 439.47), leg("d2", "s2", S, "2026-11-04T09:00:00+00:00", 999, "BALANCE"),
+    leg("d3", "p9", S, "2026-10-01T09:00:00+00:00", 50),
+    leg("d4", "p4", S, "2026-11-15T09:00:00+00:00", 300), // pagata a novembre, scalata a dicembre → aperta al 30/11
+    leg("d5", "p5", S, "2026-12-02T09:00:00+00:00", 80), // pagata a dicembre → fuori
+  ];
+  const aperteOggi = [
+    { payment_id: "a1", property_id: S, date: "2026-11-28T09:00:00+00:00", amount: 400, refunded_amount: 0, type: "EARNEST", method: "BANK_TRANSFER", order_id: null, unresolved_reason: "no_fiscal_document" },
+    { payment_id: "a2", property_id: S, date: "2025-01-10T09:00:00+00:00", amount: 120, refunded_amount: 0, type: "EARNEST", method: "CREDIT_CARD", order_id: null, unresolved_reason: "no_fiscal_document" },
+    { payment_id: "a3", property_id: S, date: "2026-12-03T09:00:00+00:00", amount: 90, refunded_amount: 0, type: "EARNEST", method: "CREDIT_CARD", order_id: null, unresolved_reason: "no_fiscal_document" },
+  ];
+  let rifiuti = 0;
   const mcp = {
     async callTool(_s: string, _t: string, input: unknown) {
       const i = input as { view: string; filters: { field: string; op: string; value: unknown }[] };
       const f = (campo: string, op: string) => i.filters.find((x) => x.field === campo && x.op === op)?.value as string & string[];
+      const ok = (data: unknown[]) => ({ payload: { data, page: { truncated: false } } });
+      if (rifiuti++ % 4 === 0) throw err(); // La Scatola rifiuta una lettura ogni quattro
+      if (i.view === "curated_fiscal_documents") return ok(docs.filter((d) => d.issue_date >= f("issue_date", "gte") && d.issue_date < f("issue_date", "lt")));
+      if (i.view === "curated_fiscal_document_payments") { const ids = f("fiscal_document_id", "in"); const t = f("type", "in"); return ok(legami.filter((l) => ids.includes(l.fiscal_document_id) && (!t || t.includes(l.type)))); }
       if (i.view === "curated_payment_orders") {
-        const da = f("date", "gte"), a = f("date", "lt");
-        if (primaVolta) { primaVolta = false; throw err(); } // rifiuto occasionale
-        if (da <= "2026-11-10" && a > "2026-11-10") throw err(); // giorno con una riga che La Scatola non legge
-        return { payload: { data: pag.filter((r) => r.date.slice(0, 10) >= da && r.date.slice(0, 10) < a), page: { truncated: false } } };
+        if (f("unresolved_reason", "eq") === "no_fiscal_document") return ok(aperteOggi.filter((r) => r.date < f("date", "lt")));
+        if (f("payment_id", "in")) return ok(f("payment_id", "in").map((id) => ({ payment_id: id, order_id: id === "p1" ? "o1" : null })));
+        return ok([]);
       }
-      if (i.view === "curated_fiscal_document_payments") {
-        const ids = f("payment_id", "in");
-        if (ids.includes("p3")) throw err();
-        return { payload: { data: ids.includes("p4") ? [{ fiscal_document_id: "d4", payment_id: "p4" }] : [], page: { truncated: false } } };
-      }
-      if (i.view === "curated_fiscal_documents") return { payload: { data: [{ fiscal_document_id: "d4", document_type: "RECEIPT", number: "R-4", issue_date: "2026-11-28", is_voided: false }], page: { truncated: false } } };
-      return { payload: { data: [], page: { truncated: false } } };
+      if (i.view === "curated_order_balances") return ok([{ order_id: "o1", order_number: 777 }]);
+      return ok([]);
     },
   };
-  const e = await leggiCaparre(mcp, "", "2026-11-01", "2026-11-30", () => {}, { attesa: 1 });
-  const st = (id: string) => e.caparre.find((c) => c.paymentId === id)?.stato;
-  verifica(st("p1") === "APERTA" && st("p4") === "FISCALIZZATA", "rifiuto occasionale ripetuto: lettura completata");
-  verifica(!st("p2") && (e.problemi ?? []).some((x) => x.includes("10/11/2026")), "giorno illeggibile isolato e segnalato, il resto del mese letto");
-  verifica(st("p3") === "DA_VERIFICARE", "documenti non letti → «da verificare», mai «aperta»");
+  const e = await leggiCaparre(mcp, "", "2026-11-01", "2026-11-30", () => {}, { attesa: 1, oggi: "2026-12-31" });
+  const st = (id: string) => e.caparre.find((c) => c.paymentId === id);
+  const g = defalcatePerGiorno(e.caparre);
+  verifica(g.get("2026-11-01")?.get(H) === 711.8 && g.get("2026-11-04")?.get(S) === 617.4 && g.size === 2, "defalcate per giorno del documento, pagamenti di settembre/ottobre inclusi, saldi e documenti annullati esclusi");
+  verifica(st("p1")?.numeroPrenotazione === 777, "fiscalizzata collegata alla prenotazione");
+  verifica(st("a1")?.stato === "APERTA" && st("p4")?.stato === "APERTA" && st("p4")?.fiscalizzataDopo === "2026-12-05", "aperte al 30/11: senza documento + scalate a dicembre");
+  verifica(!st("p5") && !st("a3"), "caparre pagate dopo la data esclusa");
+  verifica(st("a2")?.stato === "APERTA" && vecchia(st("a2")!, "2026-11-30") && !vecchia(st("a1")!, "2026-11-30"), "aperta da più di un anno segnalata a parte");
+  verifica(!(e.problemi ?? []).length, "rifiuti occasionali ripetuti senza perdere dati");
 }
 
 console.log(errori ? `\n${errori} verifiche fallite` : "\nTutte le verifiche superate");

@@ -5,7 +5,7 @@ import { decodifica, leggiCsv, leggiHobex, leggiMovimenti, proponiMappatura, uni
 import { bonificiHobex, valore, commissioneAttesa, controlliHobex, dataRiga, fmtG, quadratura, riconcilia, terminale, type AnomaliaHobex, type Assegnazioni, type Bonifico, type Quadratura, type Risultato } from "./match.js";
 import { cercaSaldiAperti, leggiPagamenti, spiegaErrore, SERVER } from "./slope.js";
 import { creaExcel, creaExcelCaparre, creaExcelResoconto, ETICHETTE, leggiExcel } from "./excel.js";
-import { caparreDaFeed, leggiCaparre, totali, type Caparra, type ElencoCaparre } from "./caparre.js";
+import { defalcatePerGiorno, leggiCaparre, totali, vecchia, type Caparra, type ElencoCaparre } from "./caparre.js";
 import { calcolaResoconto, type Raggruppa, type Resoconto, type Voci } from "./resoconto.js";
 import { guidaRiga, type AzionePasso } from "./guida.js";
 import { ESEMPIO } from "./esempio.js";
@@ -902,25 +902,19 @@ async function cercaCaparre(): Promise<void> {
   const box = $("#capCorpo");
   if (!da || !a) { box.innerHTML = `<p class="vuoto">Scegli le date dal … al ….</p>`; return; }
   if (da > a) { box.innerHTML = `<p class="avviso err">La data «dal» è dopo la data «al».</p>`; return; }
-  if (modo === "github") {
-    if (!feedPag || !metaPag) { box.innerHTML = `<p class="avviso err">Sblocca prima i dati con la password (riquadro in alto o «Carica file», passo 1).</p>`; return; }
-    ultimeCaparre = caparreDaFeed(feedPag.pagamenti, propertyId, da, a, new Date(metaPag.scatola_updated_at || metaPag.generated_at).toLocaleString("it-IT", { timeZone: "Europe/Rome" }));
-    const avvisi: string[] = [];
-    if (da < metaPag.from) avvisi.push(`Il file contiene i pagamenti dal ${fmtG(metaPag.from)}: le caparre pagate prima non sono nell'elenco.`);
-    if (a > metaPag.to) avvisi.push(`Il file arriva al ${fmtG(metaPag.to)}.`);
-    disegnaCaparre(avvisi);
+  if (modo === "github" || !mcp) {
+    box.innerHTML = `<p class="avviso err">La lista delle caparre legge La Scatola in diretta (date di emissione dei documenti fiscali): apri la piattaforma da claude.ai con il connettore La Scatola attivo.</p>`;
     return;
   }
-  if (!mcp) { box.innerHTML = `<p class="avviso err">Serve il connettore La Scatola: apri la piattaforma da claude.ai con il connettore attivo.</p>`; return; }
   caparreInCorso = true;
   ($("#btnCaparre") as HTMLButtonElement).disabled = true;
   box.innerHTML = `<p class="vuoto">Leggo La Scatola…</p>`;
   try {
     ultimeCaparre = await leggiCaparre(mcp, propertyId, da, a, (m) => { $("#avanzamento").textContent = m; box.innerHTML = `<p class="vuoto">${esc(m)}</p>`; });
-    disegnaCaparre([]);
+    disegnaCaparre();
   } catch (e) {
     ultimeCaparre = null;
-    box.innerHTML = `<p class="avviso err">${esc(spiegaErrore(e))}</p>`;
+    box.innerHTML = `<p class="avviso err">${esc(spiegaErrore(e))} Premi di nuovo «Mostra caparre» tra qualche istante.</p>`;
   } finally {
     caparreInCorso = false;
     ($("#btnCaparre") as HTMLButtonElement).disabled = false;
@@ -931,49 +925,65 @@ async function cercaCaparre(): Promise<void> {
 const METODO_IT: Record<string, string> = { CREDIT_CARD: "Carta", BANK_TRANSFER: "Bonifico", PAYPAL: "PayPal", CASH: "Contanti" };
 const nCaparre = (n: number): string => `${n} ${n === 1 ? "caparra" : "caparre"}`;
 const TIPO_DOC: Record<string, string> = { INVOICE: "Fattura", RECEIPT: "Ricevuta", CREDIT_NOTE: "Nota di credito" };
+/** Ordine delle colonne come nella tabella della contabilità. */
+const ORDINE_CASE = ["22222222-2222-4222-8222-222222222222", "11111111-1111-4111-8111-111111111111", "33333333-3333-4333-8333-333333333333"];
 
-function disegnaCaparre(avvisi: string[]): void {
+function disegnaCaparre(): void {
   const e = ultimeCaparre;
   const box = $("#capCorpo");
   if (!e) return;
   const tutte = !e.propertyId;
-  const gruppo = (st: Caparra["stato"]) => e.caparre.filter((c) => c.stato === st);
-  const ap = gruppo("APERTA"), fi = gruppo("FISCALIZZATA"), ri = gruppo("RIMBORSATA"), dv = gruppo("DA_VERIFICARE");
-  const tA = totali(ap), tF = totali(fi);
+  const fi = e.caparre.filter((c) => c.stato === "FISCALIZZATA");
+  const apTutte = e.caparre.filter((c) => c.stato === "APERTA");
+  const ap = apTutte.filter((c) => !vecchia(c, e.a)), apVecchie = apTutte.filter((c) => vecchia(c, e.a));
+  const ri = e.caparre.filter((c) => c.stato === "RIMBORSATA"), dv = e.caparre.filter((c) => c.stato === "DA_VERIFICARE");
+  const tA = totali(apTutte), tF = totali(fi), tV = totali(apVecchie);
   const kpi = (et: string, v: string, sotto: string, cls = "") => `<div class="rk ${cls}"><span>${esc(et)}</span><b>${v}</b><small>${esc(sotto)}</small></div>`;
-  const statoCella = (c: Caparra) => {
-    if (c.stato === "FISCALIZZATA") return `<span class="cap-stato fisc">Fiscalizzata</span>${c.documento ? `<br><small>${esc(TIPO_DOC[c.documento.tipo] ?? c.documento.tipo)} ${esc(c.documento.numero)} del ${fmtG(c.documento.data)}</small>` : ""}`;
-    const dopo = c.fiscalizzataDopo ? `<br><small>fiscalizzata il ${fmtG(c.fiscalizzataDopo)}</small>` : "";
-    if (c.stato === "DA_VERIFICARE") return `<span class="cap-stato verif">Da verificare</span><br><small>documenti non letti</small>`;
-    return c.stato === "RIMBORSATA" ? `<span class="cap-stato rimb">Rimborsata</span>${dopo}` : `<span class="cap-stato aperta">Aperta</span>${dopo}`;
-  };
-  const testa = `<thead><tr><th>Data</th>${tutte ? "<th>Struttura</th>" : ""}<th class="num">Importo</th><th class="num">Rimborsato</th><th class="num">Netto</th><th>Metodo</th><th>Prenotazione</th><th>Intestatario</th><th>Stato al ${fmtG(e.a)}</th></tr></thead>`;
-  const riga = (c: Caparra) => `<tr${c.incassato ? "" : ` title="Su Slope risulta non incassato"`}><td>${fmtG(c.giorno)}${c.tipo === "DEPOSIT" ? " <small>(deposito)</small>" : ""}${c.incassato ? "" : " <small>· non incassato</small>"}</td>${tutte ? `<td>${esc(nomeStruttura(c.propertyId))}</td>` : ""}<td class="num">${euro(c.importo)}</td><td class="num">${c.rimborsato ? euro(-c.rimborsato) : ""}</td><td class="num"><b>${euro(c.netto)}</b></td><td>${esc(METODO_IT[c.metodo] ?? c.metodo)}</td><td>${c.numeroPrenotazione ?? `<small class="vuoto">${c.stato === "APERTA" ? "non ancora collegata" : "—"}</small>`}</td><td>${esc(c.ospite ?? "")}</td><td>${statoCella(c)}</td></tr>`;
-  const piede = (l: Caparra[]) => { const t = totali(l); return `<tfoot><tr><td>Totale</td>${tutte ? "<td></td>" : ""}<td class="num">${euro(t.importo)}</td><td class="num">${t.importo !== t.netto ? euro(-(t.importo - t.netto)) : ""}</td><td class="num">${euro(t.netto)}</td><td colspan="4">${nCaparre(t.n)}</td></tr></tfoot>`; };
-  const tabella = (l: Caparra[], vuoto: string) => `<div class="scroll"><table class="bon stack">${testa}<tbody>${l.map(riga).join("") || `<tr><td colspan="${tutte ? 9 : 8}" class="vuoto">${esc(vuoto)}</td></tr>`}</tbody>${l.length ? piede(l) : ""}</table></div>`;
-  const perStruttura = tutte ? [...new Set(e.caparre.map((c) => c.propertyId))].map((p) => {
-    const a = totali(ap.filter((c) => c.propertyId === p)), f = totali(fi.filter((c) => c.propertyId === p));
-    return `<tr><td>${esc(nomeStruttura(p))}</td><td class="num">${a.n}</td><td class="num">${euro(a.netto)}</td><td class="num">${f.n}</td><td class="num">${euro(f.netto)}</td></tr>`;
-  }).join("") : "";
-  const statoTesto = e.statoAllaData ? `Stato al ${fmtG(e.a)}, dalla data di emissione dei documenti fiscali. Letto da La Scatola il ${e.letto}.` : `Stato all'ultimo aggiornamento dei dati (${e.letto}).`;
+  const metodo = (c: Caparra) => esc(METODO_IT[c.metodo] ?? c.metodo);
+  const pren = (c: Caparra) => c.numeroPrenotazione ?? `<small class="vuoto">${c.documento || c.fiscalizzataDopo ? "—" : "non collegata"}</small>`;
+  const casa = (c: Caparra) => tutte ? `<td>${esc(nomeStruttura(c.propertyId))}</td>` : "";
+  const thCasa = tutte ? "<th>Struttura</th>" : "";
+  const nc = tutte ? 1 : 0;
+
+  // fiscalizzate: tabella giorno × casa (solo i giorni con importi) + dettaglio per documento
+  const perGiorno = defalcatePerGiorno(fi);
+  const case_ = tutte ? ORDINE_CASE : [e.propertyId];
+  const giorni = [...perGiorno.keys()].sort();
+  const totCasa = (p: string) => Math.round(giorni.reduce((s, g) => s + (perGiorno.get(g)?.get(p) ?? 0) * 100, 0)) / 100;
+  const matrice = `<div class="scroll"><table class="bon stack"><thead><tr><th>Data documento</th>${case_.map((p) => `<th class="num">${esc(nomeStruttura(p))}</th>`).join("")}${tutte ? `<th class="num">Totale</th>` : ""}</tr></thead>
+    <tbody>${giorni.map((g) => { const m = perGiorno.get(g)!; const t = [...m.values()].reduce((s, v) => s + v, 0); return `<tr><td>${fmtG(g)}</td>${case_.map((p) => `<td class="num">${m.get(p) ? euro(m.get(p)!) : ""}</td>`).join("")}${tutte ? `<td class="num"><b>${euro(t)}</b></td>` : ""}</tr>`; }).join("") || `<tr><td colspan="${case_.length + 2}" class="vuoto">Nessuna caparra scalata in documenti emessi nel periodo.</td></tr>`}</tbody>
+    ${giorni.length ? `<tfoot><tr><td>Totale</td>${case_.map((p) => `<td class="num">${euro(totCasa(p))}</td>`).join("")}${tutte ? `<td class="num">${euro(tF.netto)}</td>` : ""}</tr></tfoot>` : ""}</table></div>`;
+  const rigaF = (c: Caparra) => `<tr><td>${fmtG(c.documento!.data)}</td><td>${esc(TIPO_DOC[c.documento!.tipo] ?? c.documento!.tipo)} ${esc(c.documento!.numero)}</td>${casa(c)}<td class="num"><b>${euro(c.netto)}</b></td><td>${fmtG(c.giorno)}</td><td>${metodo(c)}</td><td>${pren(c)}</td><td>${esc(c.ospite ?? "")}</td></tr>`;
+  const dettF = `<div class="scroll"><table class="bon stack"><thead><tr><th>Data documento</th><th>Documento</th>${thCasa}<th class="num">Caparra scalata</th><th>Pagata il</th><th>Metodo</th><th>Prenotazione</th><th>Intestatario</th></tr></thead><tbody>${fi.map(rigaF).join("")}</tbody>
+    <tfoot><tr><td>Totale</td><td></td>${tutte ? "<td></td>" : ""}<td class="num">${euro(tF.netto)}</td><td colspan="4">${nCaparre(tF.n)}</td></tr></tfoot></table></div>`;
+
+  // aperte alla data
+  const rigaA = (c: Caparra) => `<tr${c.incassato ? "" : ` title="Su Slope risulta non incassato"`}><td>${fmtG(c.giorno)}${c.incassato ? "" : " <small>· non incassato</small>"}</td>${casa(c)}<td class="num">${euro(c.importo)}</td><td class="num">${c.rimborsato ? euro(-c.rimborsato) : ""}</td><td class="num"><b>${euro(c.netto)}</b></td><td>${metodo(c)}</td><td>${pren(c)}</td><td>${esc(c.ospite ?? "")}</td><td>${c.stato === "DA_VERIFICARE" ? `<span class="cap-stato verif">Da verificare</span>` : c.fiscalizzataDopo ? `<small>scalata il ${fmtG(c.fiscalizzataDopo)}</small>` : ""}</td></tr>`;
+  const tabA = (l: Caparra[], vuoto: string) => { const t = totali(l); return `<div class="scroll"><table class="bon stack"><thead><tr><th>Pagata il</th>${thCasa}<th class="num">Importo</th><th class="num">Rimborsato</th><th class="num">Netto</th><th>Metodo</th><th>Prenotazione</th><th>Intestatario</th><th>Nota</th></tr></thead>
+    <tbody>${l.map(rigaA).join("") || `<tr><td colspan="${8 + nc}" class="vuoto">${esc(vuoto)}</td></tr>`}</tbody>
+    ${l.length ? `<tfoot><tr><td>Totale</td>${tutte ? "<td></td>" : ""}<td class="num">${euro(t.importo)}</td><td class="num">${t.importo !== t.netto ? euro(-(t.importo - t.netto)) : ""}</td><td class="num">${euro(t.netto)}</td><td colspan="4">${nCaparre(t.n)}</td></tr></tfoot>` : ""}</table></div>`; };
+  const perCasaAperte = tutte ? ORDINE_CASE.map((p) => { const t = totali(apTutte.filter((c) => c.propertyId === p)), v = totali(apVecchie.filter((c) => c.propertyId === p)); return `<tr><td>${esc(nomeStruttura(p))}</td><td class="num">${t.n}</td><td class="num">${euro(t.netto)}</td><td class="num">${v.n || ""}</td><td class="num">${v.n ? euro(v.netto) : ""}</td></tr>`; }).join("") : "";
+
   box.innerHTML = `
     ${(e.problemi ?? []).map((a) => `<p class="avviso err">${esc(a)}</p>`).join("")}
-    ${avvisi.map((a) => `<p class="info">${esc(a)}</p>`).join("")}
-    <p class="nota">${esc(tutte ? "Tutte le strutture" : nomeStruttura(e.propertyId))} · caparre pagate dal ${fmtG(e.da)} al ${fmtG(e.a)} · ${esc(statoTesto)}</p>
+    <p class="nota">${esc(tutte ? "Tutte le strutture" : nomeStruttura(e.propertyId))} · letto da La Scatola il ${esc(e.letto)}</p>
     <div class="rkpi">
-      ${kpi("Aperte", euro(tA.netto), `${nCaparre(tA.n)} senza documento fiscale`, tA.n ? "neg" : "pos")}
-      ${kpi("Fiscalizzate", euro(tF.netto), `${nCaparre(tF.n)} con ricevuta o fattura`, "pos")}
-      ${dv.length ? kpi("Da verificare", euro(totali(dv).netto), `${nCaparre(dv.length)}: La Scatola non ha risposto`, "neg") : ""}
-      ${ri.length ? kpi("Rimborsate", String(ri.length), "rimborsate per intero, nessun documento") : ""}
+      ${kpi(`Fiscalizzate dal ${fmtG(e.da)} al ${fmtG(e.a)}`, euro(tF.netto), `${nCaparre(tF.n)} scalate in ricevute o fatture`, "pos")}
+      ${kpi(`Aperte al ${fmtG(e.a)}`, euro(tA.netto), `${nCaparre(tA.n)} senza documento fiscale`, tA.n ? "neg" : "pos")}
+      ${tV.n ? kpi("di cui pagate da più di un anno", euro(tV.netto), `${nCaparre(tV.n)}: da sistemare su Slope`, "neg") : ""}
+      ${dv.length ? kpi("Da verificare", euro(totali(dv).netto), `${nCaparre(dv.length)} con documento in sospeso`, "neg") : ""}
     </div>
-    ${tutte && perStruttura ? `<h2 class="sez">Per struttura</h2><div class="scroll"><table class="bon stack"><thead><tr><th>Struttura</th><th class="num">Aperte</th><th class="num">Aperte (netto)</th><th class="num">Fiscalizzate</th><th class="num">Fiscalizzate (netto)</th></tr></thead><tbody>${perStruttura}</tbody></table></div>` : ""}
-    ${dv.length ? `<h2 class="sez">Da verificare (${dv.length})</h2>${tabella(dv, "")}<p class="nota">La Scatola non ha restituito i documenti fiscali di queste caparre: non si sa se sono aperte o fiscalizzate. Premi di nuovo «Mostra caparre» più tardi, oppure controllale su Slope.</p>` : ""}
-    <h2 class="sez">Caparre aperte (${ap.length})</h2>
-    ${tabella(ap, "Nessuna caparra aperta nel periodo.")}
-    <p class="nota">Una caparra aperta non ha ancora un documento fiscale: La Scatola la collega alla prenotazione solo quando viene emessa la ricevuta o la fattura, per questo n° prenotazione e intestatario possono mancare: cercala su Slope con data, importo e metodo. «Fiscalizzata il …» indica una caparra aperta alla data scelta e chiusa dopo.</p>
-    <h2 class="sez">Caparre fiscalizzate (${fi.length})</h2>
-    ${tabella(fi, "Nessuna caparra fiscalizzata nel periodo.")}
-    ${ri.length ? `<h2 class="sez">Rimborsate per intero (${ri.length})</h2>${tabella(ri, "")}` : ""}`;
+    <h2 class="sez">Caparre fiscalizzate (defalcate) dal ${fmtG(e.da)} al ${fmtG(e.a)}</h2>
+    <p class="nota">Caparre scalate in ricevute e fatture emesse nel periodo, per giorno del documento, qualunque sia la data in cui l'ospite ha pagato.</p>
+    ${matrice}
+    ${fi.length ? `<details class="anom"><summary>Dettaglio per documento (${nCaparre(fi.length)})</summary>${dettF}</details>` : ""}
+    <h2 class="sez">Caparre aperte al ${fmtG(e.a)} (${ap.length})</h2>
+    <p class="nota">Caparre incassate fino al ${fmtG(e.a)} e non ancora scalate in un documento emesso entro quella data, qualunque sia il mese di pagamento. «Scalata il …» = chiusa dopo il ${fmtG(e.a)}. Le caparre ancora senza documento non sono collegate alla prenotazione su La Scatola: cercale su Slope con data, importo e metodo.</p>
+    ${tutte ? `<div class="scroll"><table class="bon stack"><thead><tr><th>Struttura</th><th class="num">Aperte</th><th class="num">Aperte (netto)</th><th class="num">di cui oltre un anno</th><th class="num">oltre un anno (netto)</th></tr></thead><tbody>${perCasaAperte}</tbody></table></div>` : ""}
+    ${tabA(ap, "Nessuna caparra aperta.")}
+    ${apVecchie.length ? `<h2 class="sez">Aperte da più di un anno (${apVecchie.length})</h2><p class="nota">Pagate prima del ${fmtG(spostaGiorno(e.a, -365))} e mai scalate: di solito prenotazioni annullate, no-show o caparre trattenute da sistemare su Slope (rimborso, documento o storno).</p>${tabA(apVecchie, "")}` : ""}
+    ${dv.length ? `<h2 class="sez">Da verificare (${dv.length})</h2><p class="nota">La Scatola collega questi pagamenti a un documento non ancora letto: controllali su Slope.</p>${tabA(dv, "")}` : ""}
+    ${ri.length ? `<h2 class="sez">Rimborsate per intero (${ri.length})</h2>${tabA(ri, "")}` : ""}`;
   const b = $("#b-caparre"); b.textContent = ap.length ? String(ap.length) : ""; b.className = `nb ${ap.length ? "warn" : ""}`;
 }
 
