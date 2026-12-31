@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { decodifica, leggiCsv, leggiHobex, unisciHobex, proponiMappatura, leggiMovimenti, dataOraRoma, importo } from "../src/parse.js";
 import { riconcilia, bonificiHobex, controlliHobex, quadratura } from "../src/match.js";
 import { calcolaResoconto } from "../src/resoconto.js";
-import { caparreDaFeed, statoCaparra, totali } from "../src/caparre.js";
+import { caparreDaFeed, leggiCaparre, statoCaparra, totali } from "../src/caparre.js";
 import { IMPOSTAZIONI_DEFAULT, migraImpostazioni, type Incasso, type PagamentoSlope, type RiepilogoHobex } from "../src/types.js";
 
 let errori = 0;
@@ -170,6 +170,42 @@ verifica(qo.posLordo === 490, `quadratura: incassi POS netti 70 + 420 + 0 + 0 = 
   const e = caparreDaFeed(feed, "S", "2026-11-01", "2026-11-30", "oggi");
   verifica(e.caparre.length === 2 && e.caparre.every((c) => c.propertyId === "S" && c.tipo === "EARNEST"), "elenco: solo caparre della struttura e del periodo (saldi esclusi)");
   verifica(totali(e.caparre.filter((c) => c.stato === "APERTA")).netto === 300 && e.caparre.find((c) => c.paymentId === "c2")?.stato === "FISCALIZZATA", "dal file: senza ordine → aperta, con ordine → fiscalizzata");
+}
+
+// caparre in diretta con La Scatola che rifiuta alcune letture
+{
+  const err = () => Object.assign(new Error("Invalid input"), { code: "tool_error" });
+  const pag = [
+    { payment_id: "p1", property_id: "S", date: "2026-11-03T09:00:00+00:00", amount: 100, refunded_amount: 0, type: "EARNEST", method: "CREDIT_CARD", order_id: null },
+    { payment_id: "p2", property_id: "S", date: "2026-11-10T09:00:00+00:00", amount: 200, refunded_amount: 0, type: "EARNEST", method: "CREDIT_CARD", order_id: null },
+    { payment_id: "p3", property_id: "S", date: "2026-11-20T09:00:00+00:00", amount: 300, refunded_amount: 0, type: "EARNEST", method: "CREDIT_CARD", order_id: "o3" },
+    { payment_id: "p4", property_id: "S", date: "2026-11-25T09:00:00+00:00", amount: 400, refunded_amount: 0, type: "EARNEST", method: "CREDIT_CARD", order_id: "o4" },
+  ];
+  let primaVolta = true;
+  const mcp = {
+    async callTool(_s: string, _t: string, input: unknown) {
+      const i = input as { view: string; filters: { field: string; op: string; value: unknown }[] };
+      const f = (campo: string, op: string) => i.filters.find((x) => x.field === campo && x.op === op)?.value as string & string[];
+      if (i.view === "curated_payment_orders") {
+        const da = f("date", "gte"), a = f("date", "lt");
+        if (primaVolta) { primaVolta = false; throw err(); } // rifiuto occasionale
+        if (da <= "2026-11-10" && a > "2026-11-10") throw err(); // giorno con una riga che La Scatola non legge
+        return { payload: { data: pag.filter((r) => r.date.slice(0, 10) >= da && r.date.slice(0, 10) < a), page: { truncated: false } } };
+      }
+      if (i.view === "curated_fiscal_document_payments") {
+        const ids = f("payment_id", "in");
+        if (ids.includes("p3")) throw err();
+        return { payload: { data: ids.includes("p4") ? [{ fiscal_document_id: "d4", payment_id: "p4" }] : [], page: { truncated: false } } };
+      }
+      if (i.view === "curated_fiscal_documents") return { payload: { data: [{ fiscal_document_id: "d4", document_type: "RECEIPT", number: "R-4", issue_date: "2026-11-28", is_voided: false }], page: { truncated: false } } };
+      return { payload: { data: [], page: { truncated: false } } };
+    },
+  };
+  const e = await leggiCaparre(mcp, "", "2026-11-01", "2026-11-30", () => {}, { attesa: 1 });
+  const st = (id: string) => e.caparre.find((c) => c.paymentId === id)?.stato;
+  verifica(st("p1") === "APERTA" && st("p4") === "FISCALIZZATA", "rifiuto occasionale ripetuto: lettura completata");
+  verifica(!st("p2") && (e.problemi ?? []).some((x) => x.includes("10/11/2026")), "giorno illeggibile isolato e segnalato, il resto del mese letto");
+  verifica(st("p3") === "DA_VERIFICARE", "documenti non letti → «da verificare», mai «aperta»");
 }
 
 console.log(errori ? `\n${errori} verifiche fallite` : "\nTutte le verifiche superate");

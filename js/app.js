@@ -1088,13 +1088,15 @@ function disegnaCaparre(avvisi) {
         return;
     const tutte = !e.propertyId;
     const gruppo = (st) => e.caparre.filter((c) => c.stato === st);
-    const ap = gruppo("APERTA"), fi = gruppo("FISCALIZZATA"), ri = gruppo("RIMBORSATA");
+    const ap = gruppo("APERTA"), fi = gruppo("FISCALIZZATA"), ri = gruppo("RIMBORSATA"), dv = gruppo("DA_VERIFICARE");
     const tA = totali(ap), tF = totali(fi);
     const kpi = (et, v, sotto, cls = "") => `<div class="rk ${cls}"><span>${esc(et)}</span><b>${v}</b><small>${esc(sotto)}</small></div>`;
     const statoCella = (c) => {
         if (c.stato === "FISCALIZZATA")
             return `<span class="cap-stato fisc">Fiscalizzata</span>${c.documento ? `<br><small>${esc(TIPO_DOC[c.documento.tipo] ?? c.documento.tipo)} ${esc(c.documento.numero)} del ${fmtG(c.documento.data)}</small>` : ""}`;
         const dopo = c.fiscalizzataDopo ? `<br><small>fiscalizzata il ${fmtG(c.fiscalizzataDopo)}</small>` : "";
+        if (c.stato === "DA_VERIFICARE")
+            return `<span class="cap-stato verif">Da verificare</span><br><small>documenti non letti</small>`;
         return c.stato === "RIMBORSATA" ? `<span class="cap-stato rimb">Rimborsata</span>${dopo}` : `<span class="cap-stato aperta">Aperta</span>${dopo}`;
     };
     const testa = `<thead><tr><th>Data</th>${tutte ? "<th>Struttura</th>" : ""}<th class="num">Importo</th><th class="num">Rimborsato</th><th class="num">Netto</th><th>Metodo</th><th>Prenotazione</th><th>Intestatario</th><th>Stato al ${fmtG(e.a)}</th></tr></thead>`;
@@ -1107,14 +1109,17 @@ function disegnaCaparre(avvisi) {
     }).join("") : "";
     const statoTesto = e.statoAllaData ? `Stato al ${fmtG(e.a)}, dalla data di emissione dei documenti fiscali. Letto da La Scatola il ${e.letto}.` : `Stato all'ultimo aggiornamento dei dati (${e.letto}).`;
     box.innerHTML = `
+    ${(e.problemi ?? []).map((a) => `<p class="avviso err">${esc(a)}</p>`).join("")}
     ${avvisi.map((a) => `<p class="info">${esc(a)}</p>`).join("")}
     <p class="nota">${esc(tutte ? "Tutte le strutture" : nomeStruttura(e.propertyId))} · caparre pagate dal ${fmtG(e.da)} al ${fmtG(e.a)} · ${esc(statoTesto)}</p>
     <div class="rkpi">
       ${kpi("Aperte", euro(tA.netto), `${nCaparre(tA.n)} senza documento fiscale`, tA.n ? "neg" : "pos")}
       ${kpi("Fiscalizzate", euro(tF.netto), `${nCaparre(tF.n)} con ricevuta o fattura`, "pos")}
+      ${dv.length ? kpi("Da verificare", euro(totali(dv).netto), `${nCaparre(dv.length)}: La Scatola non ha risposto`, "neg") : ""}
       ${ri.length ? kpi("Rimborsate", String(ri.length), "rimborsate per intero, nessun documento") : ""}
     </div>
     ${tutte && perStruttura ? `<h2 class="sez">Per struttura</h2><div class="scroll"><table class="bon stack"><thead><tr><th>Struttura</th><th class="num">Aperte</th><th class="num">Aperte (netto)</th><th class="num">Fiscalizzate</th><th class="num">Fiscalizzate (netto)</th></tr></thead><tbody>${perStruttura}</tbody></table></div>` : ""}
+    ${dv.length ? `<h2 class="sez">Da verificare (${dv.length})</h2>${tabella(dv, "")}<p class="nota">La Scatola non ha restituito i documenti fiscali di queste caparre: non si sa se sono aperte o fiscalizzate. Premi di nuovo «Mostra caparre» più tardi, oppure controllale su Slope.</p>` : ""}
     <h2 class="sez">Caparre aperte (${ap.length})</h2>
     ${tabella(ap, "Nessuna caparra aperta nel periodo.")}
     <p class="nota">Una caparra aperta non ha ancora un documento fiscale: La Scatola la collega alla prenotazione solo quando viene emessa la ricevuta o la fattura, per questo n° prenotazione e intestatario possono mancare: cercala su Slope con data, importo e metodo. «Fiscalizzata il …» indica una caparra aperta alla data scelta e chiusa dopo.</p>

@@ -124,7 +124,7 @@ export function creaExcelResoconto(r: import("./resoconto.js").Resoconto, nomeSt
 }
 
 const METODO: Record<string, string> = { CREDIT_CARD: "Carta", BANK_TRANSFER: "Bonifico", PAYPAL: "PayPal", CASH: "Contanti" };
-const STATO_CAPARRA: Record<string, string> = { APERTA: "Aperta", FISCALIZZATA: "Fiscalizzata", RIMBORSATA: "Rimborsata" };
+const STATO_CAPARRA: Record<string, string> = { APERTA: "Aperta", FISCALIZZATA: "Fiscalizzata", RIMBORSATA: "Rimborsata", DA_VERIFICARE: "Da verificare" };
 
 /** Excel delle caparre: un foglio per stato (aperte, fiscalizzate, rimborsate) e il riepilogo per struttura. */
 export function creaExcelCaparre(e: import("./caparre.js").ElencoCaparre, nomeStruttura: (id: string) => string): ArrayBuffer {
@@ -136,9 +136,9 @@ export function creaExcelCaparre(e: import("./caparre.js").ElencoCaparre, nomeSt
     c.documento ? fmtG(c.documento.data) : "", c.fiscalizzataDopo ? fmtG(c.fiscalizzataDopo) : "", c.paymentId,
   ];
   const larg = [14, 20, 12, 14, 12, 10, 10, 15, 26, 18, 18, 14, 18, 38];
-  for (const [stato, nome] of [["APERTA", "Aperte"], ["FISCALIZZATA", "Fiscalizzate"], ["RIMBORSATA", "Rimborsate"]] as const) {
+  for (const [stato, nome] of [["APERTA", "Aperte"], ["FISCALIZZATA", "Fiscalizzate"], ["DA_VERIFICARE", "Da verificare"], ["RIMBORSATA", "Rimborsate"]] as const) {
     const l = e.caparre.filter((c) => c.stato === stato);
-    if (stato === "RIMBORSATA" && !l.length) continue;
+    if ((stato === "RIMBORSATA" || stato === "DA_VERIFICARE") && !l.length) continue;
     const t: unknown[][] = [intest, ...l.map(riga)];
     t.push(["Totale", `${l.length} ${l.length === 1 ? "caparra" : "caparre"}`, l.reduce((s, c) => s + c.importo, 0), l.reduce((s, c) => s + c.rimborsato, 0), l.reduce((s, c) => s + c.netto, 0)]);
     XLSX.utils.book_append_sheet(wb, foglio(t, larg), nome);
@@ -150,6 +150,7 @@ export function creaExcelCaparre(e: import("./caparre.js").ElencoCaparre, nomeSt
     const s = (st: string) => l.filter((c) => c.stato === st);
     r.push([nomeStruttura(p), s("APERTA").length, s("APERTA").reduce((a, c) => a + c.netto, 0), s("FISCALIZZATA").length, s("FISCALIZZATA").reduce((a, c) => a + c.netto, 0), s("RIMBORSATA").length]);
   }
+  for (const pr of e.problemi ?? []) r.push([], [`ATTENZIONE: ${pr}`]);
   r.push([], [`Caparre pagate dal ${fmtG(e.da)} al ${fmtG(e.a)}; stato ${e.statoAllaData ? `al ${fmtG(e.a)} (data di emissione dei documenti fiscali)` : `all'ultimo aggiornamento dei dati (${e.letto})`}. Letto il ${e.letto}.`]);
   XLSX.utils.book_append_sheet(wb, foglio(r, [24, 12, 18, 16, 22, 15]), "Riepilogo");
   return XLSX.write(wb, { bookType: "xlsx", type: "array" });
