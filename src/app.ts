@@ -1286,12 +1286,23 @@ function collegaEventi(): void {
   });
 }
 
+/**
+ * Runtime di claude.ai: può arrivare qualche istante dopo l'avvio della pagina (per esempio quando la pagina
+ * si ricarica da sola dopo un aggiornamento). Su claude.ai aspetto fino a 5 secondi prima di passare alla
+ * modalità GitHub; su GitHub Pages non aspetto.
+ */
+async function runtimeClaude(): Promise<ClaudeRuntime | undefined> {
+  if (window.claude || /github\.io$/.test(location.hostname)) return window.claude;
+  for (let i = 0; i < 50 && !window.claude; i++) await new Promise((r) => setTimeout(r, 100));
+  return window.claude;
+}
+
 async function avvia(): Promise<void> {
   collegaEventi();
   disegnaImpostazioni();
   ricalcola();
   mostraPagina();
-  const rt = window.claude;
+  const rt = await runtimeClaude();
   if (!rt) {
     modo = "github";
     document.body.classList.add("github");
