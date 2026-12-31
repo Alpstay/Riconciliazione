@@ -5,6 +5,7 @@ import { decodifica, leggiCsv, leggiHobex, unisciHobex, proponiMappatura, leggiM
 import { riconcilia, bonificiHobex, controlliHobex, quadratura } from "../src/match.js";
 import { calcolaResoconto } from "../src/resoconto.js";
 import { defalcatePerGiorno, leggiCaparre, statoCaparra, vecchia } from "../src/caparre.js";
+import { aBase64, apriFileArchivio, costruisciIndice, creaFileArchivio, daBase64, fileNelPeriodo, impronteArchiviate, sha256, validaFileArchivio, type VoceArchivio } from "../src/archivio.js";
 import { IMPOSTAZIONI_DEFAULT, migraImpostazioni, type Incasso, type PagamentoSlope, type RiepilogoHobex } from "../src/types.js";
 
 let errori = 0;
@@ -212,6 +213,32 @@ verifica(qo.posLordo === 490, `quadratura: incassi POS netti 70 + 420 + 0 + 0 = 
   verifica(!st("p5") && !st("a3"), "caparre pagate dopo la data esclusa");
   verifica(st("a2")?.stato === "APERTA" && vecchia(st("a2")!, "2026-11-30") && !vecchia(st("a1")!, "2026-11-30"), "aperta da più di un anno segnalata a parte");
   verifica(!(e.problemi ?? []).length, "rifiuti occasionali ripetuti senza perdere dati");
+}
+
+// archivio storico: originale e righe tornano identici, l'indice non contiene dati in chiaro
+{
+  const buf = readFileSync("esempi/turnover.csv");
+  const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.length) as ArrayBuffer;
+  const e = leggiHobex(leggiCsv(decodifica(ab)), "turnover.csv")!;
+  const grande = new Uint8Array(3_000_000).map((_, i) => (i * 7) % 256);
+  verifica(daBase64(aBase64(grande)).every((b, i) => b === grande[i]), "base64 a blocchi di un file da 3 MB");
+  const sha = await sha256(ab);
+  const voci: VoceArchivio[] = [
+    { nome: "turnover.csv", fonte: "HOBEX", tipo: "Transazioni", sha256: sha, caricato_il: "2026-12-31T10:00:00Z", da: "2024-01-26", a: "2024-01-29", righe: e.incassi.length, originale: aBase64(ab), incassi: e.incassi, riepiloghi: e.riepiloghi },
+    { nome: "conto dicembre.xlsx", fonte: "BANCA", tipo: "Movimenti in entrata", sha256: await sha256(grande), caricato_il: "2026-12-31T10:00:00Z", da: "2026-12-01", a: "2026-12-31", righe: 1, originale: aBase64(grande), mappa: { rigaIntestazione: 0, data: 0, importo: 2, avere: -1, descrizione: [3] }, assegnazione: "conto1", incassi: [], riepiloghi: [] },
+  ];
+  const { nome, file } = await creaFileArchivio(voci, "password-di-prova", "pagina", new Date("2026-12-31T13:05:00Z"));
+  verifica(/^archivio-2026-12-31_1405_[0-9a-f]{10}\.json$/.test(nome), `nome univoco con ora di Ortisei: ${nome}`);
+  const testo = JSON.stringify(file);
+  verifica(!testo.includes("turnover.csv") && !testo.includes("conto dicembre") && !testo.includes("Transazioni"), "in chiaro niente nomi di file né righe");
+  const c = await apriFileArchivio(validaFileArchivio(JSON.parse(testo)), "password-di-prova");
+  verifica(c.voci.length === 2 && await sha256(daBase64(c.voci[0].originale)) === sha && JSON.stringify(c.voci[0].incassi) === JSON.stringify(e.incassi) && c.voci[1].assegnazione === "conto1", "originale, righe e conto tornano identici");
+  let rifiutata = false;
+  try { await apriFileArchivio(file, "password-sbagliata"); } catch { rifiutata = true; }
+  verifica(rifiutata, "password sbagliata rifiutata");
+  const ind = costruisciIndice([{ file: nome, contenuto: file }, { file: "estratto.xlsx.json", contenuto: { altro: 1 } }]);
+  verifica(ind.file.length === 1 && ind.non_validi[0] === "estratto.xlsx.json" && impronteArchiviate(ind).has(sha), "indice: file validi, non validi segnalati, impronte note");
+  verifica(fileNelPeriodo(ind, { da: "2026-12-10", a: "2026-12-12" }).length === 1 && fileNelPeriodo(ind, { da: "2025-01-01", a: "2025-01-31" }).length === 0, "file d'archivio scelti per periodo");
 }
 
 console.log(errori ? `\n${errori} verifiche fallite` : "\nTutte le verifiche superate");

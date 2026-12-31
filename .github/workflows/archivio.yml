@@ -1,0 +1,35 @@
+# Archivio storico (cartella archivio/): a ogni caricamento rifà l'indice e rimette i file d'archivio
+# cancellati o modificati, così lo storico di Hobex, estratti conto e Hogast non si perde mai.
+# Non serve nessun segreto: i file d'archivio sono già cifrati e qui non si decifrano.
+name: Archivio
+on:
+  push:
+    branches: [main]
+    paths: ["archivio/**"]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: archivio
+  cancel-in-progress: false
+jobs:
+  archivio:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 20
+      - name: Rimetti i file d'archivio cancellati o modificati
+        run: node tools/archivio.mjs proteggi
+      - name: Rifà l'indice
+        run: node tools/archivio.mjs indice
+      - name: Pubblica
+        run: |
+          rimessi=()
+          [ -f .archivio-rimessi ] && mapfile -t rimessi < .archivio-rimessi
+          rm -f .archivio-rimessi
+          bash tools/github-commit.sh "Archivio: indice$([ ${#rimessi[@]} -gt 0 ] && echo " e ${#rimessi[@]} file rimessi")" archivio/indice.json "${rimessi[@]}"

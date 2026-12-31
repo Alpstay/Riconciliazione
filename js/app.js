@@ -8,6 +8,7 @@ import { componiCaparre, defalcatePerGiorno, leggiCaparre, totali, vecchia } fro
 import { calcolaResoconto } from "./resoconto.js";
 import { guidaRiga } from "./guida.js";
 import { ESEMPIO } from "./esempio.js";
+import { apriFileArchivio, aBase64, CARTELLA, creaFileArchivio, daBase64, fileNelPeriodo, impronteArchiviate, INDICE, sha256, validaFileArchivio, validaIndice } from "./archivio.js";
 import { aad, cifra, decifra, PasswordErrata, valida, APP } from "./feed.js";
 import { IMPOSTAZIONI_DEFAULT, METODI_SLOPE, STRUTTURE_SLOPE, migraImpostazioni, daSistemare, OPERAZIONI, } from "./types.js";
 let mcp = null;
@@ -36,6 +37,10 @@ const candidati = {};
 /** "claude" = artefatto su claude.ai (connettore La Scatola); "github" = pagina su GitHub Pages (file cifrati del repository). */
 let modo = "github";
 let password = null;
+/** Archivio storico (archivio/ nel repository): indice pubblicato, file caricati non ancora archiviati, file d'archivio scaricati in questa sessione. */
+let indiceArchivio = null;
+const daArchiviare = [];
+const scaricatiArchivio = [];
 let feedPag = null;
 let metaPag = null;
 let metaHobex = null;
@@ -169,14 +174,13 @@ function segnaModificato(v = true) {
     $("#barraModifiche").hidden = !v;
 }
 // ---------- caricamento file ----------
-async function leggiTabella(f) {
-    const buf = await f.arrayBuffer();
-    if (/\.(xlsx|xls|xlsm)$/i.test(f.name)) {
+async function leggiTabella(nome, buf) {
+    if (/\.(xlsx|xls|xlsm)$/i.test(nome)) {
         if (typeof window.XLSX === "undefined")
             throw new Error("la libreria Excel non è ancora caricata: riprova tra un istante.");
         return leggiExcel(buf);
     }
-    if (/\.pdf$/i.test(f.name))
+    if (/\.pdf$/i.test(nome))
         throw new Error("PDF non supportato: scarica l'estratto conto in CSV o Excel dall'home banking.");
     return leggiCsv(decodifica(buf));
 }
@@ -207,26 +211,36 @@ async function caricaFile(lista, fonteScelta) {
             continue;
         }
         try {
-            const tab = await leggiTabella(f);
+            const buf = await f.arrayBuffer();
+            const orig = { buf, sha: await sha256(buf) };
+            const doppio = files.find((x) => x.sha === orig.sha);
+            if (doppio) {
+                avviso(`${f.name} è identico a ${doppio.nome}, già caricato.`, "info");
+                continue;
+            }
+            const tab = await leggiTabella(f.name, buf);
             const hobex = leggiHobex(tab, f.name);
             if (hobex) {
+                const copia = structuredClone({ incassi: hobex.incassi, riepiloghi: hobex.riepiloghi }); // righe del solo file, prima dell'unione
                 incassi = unisciHobex(incassi, hobex.incassi);
                 for (const r of hobex.riepiloghi)
                     if (!riepiloghi.some((x) => x.sepaRef === r.sepaRef && x.circuito === r.circuito && x.tid === r.tid))
                         riepiloghi.push(r);
                 const p = hobex.tipo === "SUM" ? periodo(hobex.riepiloghi.map((r) => ({ giorno: r.dataBonifico }))) : periodo(hobex.incassi);
-                files.push({ nome: f.name, fonte: "HOBEX", tipo: TIPO_HOBEX[hobex.tipo], righe: hobex.incassi.length + hobex.riepiloghi.length, ...p, avviso: hobex.scartate ? `${hobex.scartate} righe illeggibili` : undefined });
+                const fc = { nome: f.name, fonte: "HOBEX", tipo: TIPO_HOBEX[hobex.tipo], righe: hobex.incassi.length + hobex.riepiloghi.length, ...p, avviso: hobex.scartate ? `${hobex.scartate} righe illeggibili` : undefined, sha: orig.sha };
+                files.push(fc);
+                preparaArchivio(fc, orig, copia.incassi, copia.riepiloghi);
                 continue;
             }
             if (fonteScelta === "HOBEX")
                 throw new Error("non sembra un file Hobex (Turnover, Settlement o SUM).");
             const mappa = proponiMappatura(tab);
             if (!mappa) {
-                inAttesa = { nome: f.name, fonte: fonteScelta, tab, mappa: { rigaIntestazione: 0, data: 0, importo: 1, avere: -1, descrizione: [2] } };
+                inAttesa = { nome: f.name, fonte: fonteScelta, tab, mappa: { rigaIntestazione: 0, data: 0, importo: 1, avere: -1, descrizione: [2] }, orig };
                 disegnaMappatura();
                 continue;
             }
-            aggiungiMovimenti(f.name, fonteScelta, tab, mappa);
+            aggiungiMovimenti(f.name, fonteScelta, tab, mappa, orig);
         }
         catch (e) {
             avviso(`${f.name}: ${e.message}`, "err");
@@ -237,13 +251,167 @@ async function caricaFile(lista, fonteScelta) {
     disegnaFile();
     ricalcola();
 }
-function aggiungiMovimenti(nome, fonte, tab, mappa) {
+function aggiungiMovimenti(nome, fonte, tab, mappa, orig) {
     const m = leggiMovimenti(tab, mappa, fonte, nome);
+    const copia = orig ? structuredClone(m.incassi) : [];
     incassi = unisciPerChiave(incassi, m.incassi);
     assegnazioni[nome] = riconosciAnagrafica(nome, tab, fonte);
     const avv = [m.scartate ? `${m.scartate} righe senza data/importo` : "", m.uscite ? `${m.uscite} uscite ignorate` : ""].filter(Boolean).join(", ");
-    files.push({ nome, fonte, tipo: "Movimenti in entrata", righe: m.incassi.length, ...periodo(m.incassi), avviso: avv || undefined });
+    const fc = { nome, fonte, tipo: "Movimenti in entrata", righe: m.incassi.length, ...periodo(m.incassi), avviso: avv || undefined, sha: orig?.sha };
+    files.push(fc);
+    if (orig)
+        preparaArchivio(fc, orig, copia, [], mappa);
 }
+// ---------- archivio storico (archivio/ nel repository): i file caricati non si cancellano mai ----------
+/** Mette in coda per l'archivio un file appena caricato, se non è già archiviato. */
+function preparaArchivio(fc, orig, righeIncassi, righeRiepiloghi, mappa) {
+    if (datiDiProva || impronteArchiviate(indiceArchivio).has(orig.sha) || daArchiviare.some((v) => v.sha256 === orig.sha))
+        return;
+    daArchiviare.push({
+        nome: fc.nome, fonte: fc.fonte, tipo: fc.tipo, sha256: orig.sha, caricato_il: new Date().toISOString(), da: fc.da, a: fc.a, righe: fc.righe,
+        originale: aBase64(orig.buf), ...(mappa ? { mappa } : {}), ...(fc.avviso ? { avviso: fc.avviso } : {}), incassi: righeIncassi, riepiloghi: righeRiepiloghi,
+    });
+}
+function disegnaArchivio() {
+    const box = document.getElementById("archivio");
+    if (!box)
+        return;
+    const n = indiceArchivio?.file.length ?? 0;
+    const voci = indiceArchivio?.file.flatMap((f) => f.voci) ?? [];
+    const per = (fonte) => voci.filter((v) => v.fonte === fonte).length;
+    const dal = voci.map((v) => v.da).filter(Boolean).sort()[0], al = voci.map((v) => v.a).filter(Boolean).sort().at(-1);
+    const stato = modo === "claude"
+        ? "Su claude.ai l'archivio del repository non si legge: aprilo dalla pagina GitHub."
+        : indiceArchivio
+            ? `In archivio: ${voci.length} file in ${n} ${n === 1 ? "caricamento" : "caricamenti"} (Hobex ${per("HOBEX")}, banca ${per("BANCA")}, Hogast ${per("HOGAST")})${dal ? `, dal ${fmtG(dal)} al ${fmtG(al)}` : ""}.`
+            : "Archivio ancora vuoto.";
+    const coda = daArchiviare.length
+        ? `<p><b>${daArchiviare.length} file da archiviare</b>: ${daArchiviare.map((v) => esc(v.nome)).join(", ")}.</p>
+       <div class="azioni">${password ? "" : `<input type="password" id="pwdArchivio" placeholder="Password dei dati" aria-label="Password dei dati" autocomplete="off">`}<button class="primario" id="btnArchivia">Scarica il file d'archivio</button></div>`
+        : `<p class="nota">Tutti i file caricati sono già in archivio.</p>`;
+    const scaricati = scaricatiArchivio.length
+        ? `<p class="nota">Da caricare nel repository, nella cartella <b>${CARTELLA}/</b> (Add file → Upload files): ${scaricatiArchivio.map(esc).join(", ")}. Finché non è caricato, il file è solo sul tuo computer.</p>`
+        : "";
+    box.innerHTML = `<h3>Archivio storico</h3>
+    <p class="nota">Ogni file Hobex, estratto conto e Hogast caricato si conserva per sempre, cifrato, nella cartella ${CARTELLA}/ del repository: originale e righe lette. «Svuota» e «×» tolgono il file solo da questa schermata.</p>
+    <p>${esc(stato)}</p>${coda}${scaricati}
+    ${modo === "github" && n ? `<div class="azioni"><button id="btnDaArchivio">Carica dall'archivio il periodo scelto</button></div>` : ""}`;
+    document.getElementById("btnArchivia")?.addEventListener("click", archivia);
+    document.getElementById("btnDaArchivio")?.addEventListener("click", caricaDaArchivio);
+}
+async function archivia() {
+    if (!daArchiviare.length)
+        return;
+    const pwd = password ?? (document.getElementById("pwdArchivio")?.value || null);
+    if (!pwd || pwd.length < 10) {
+        avviso("Scrivi la password dei dati per cifrare l'archivio.", "err");
+        return;
+    }
+    if (!password) {
+        // una password sbagliata renderebbe l'archivio illeggibile: la provo sui file cifrati già pubblicati
+        const prova = metaImp ? decifra(metaImp.enc, pwd, aad("impostazioni")) : metaPag ? decifra(metaPag.enc, pwd, aad("pagamenti")) : null;
+        if (prova) {
+            try {
+                await prova;
+            }
+            catch {
+                avviso("Password errata: l'archivio non è stato creato.", "err");
+                return;
+            }
+        }
+    }
+    for (const v of daArchiviare)
+        if (v.fonte !== "HOBEX")
+            v.assegnazione = assegnazioni[v.nome] ?? "";
+    const { nome, file } = await creaFileArchivio(daArchiviare, pwd, "pagina");
+    await salvaFile(nome, new Blob([JSON.stringify(file)], { type: "application/json" }));
+    scaricatiArchivio.push(nome);
+    daArchiviare.length = 0;
+    disegnaArchivio();
+    avviso(`Archivio pronto: carica ${nome} nella cartella ${CARTELLA}/ del repository.`, "ok");
+}
+async function scaricaIndiceArchivio() {
+    try {
+        const r = await fetch(`${INDICE}?t=${Date.now()}`, { cache: "no-store" });
+        indiceArchivio = r.ok ? validaIndice(await r.json()) : null;
+    }
+    catch {
+        indiceArchivio = null;
+    }
+    // file caricati prima che l'indice arrivasse: tolgo quelli già archiviati
+    const gia = impronteArchiviate(indiceArchivio);
+    for (let i = daArchiviare.length - 1; i >= 0; i--)
+        if (gia.has(daArchiviare[i].sha256))
+            daArchiviare.splice(i, 1);
+    disegnaArchivio();
+}
+/** Aggiunge alla schermata un file dell'archivio, con le righe lette al momento del caricamento. */
+function caricaVoce(v) {
+    if (files.some((x) => x.nome === v.nome || x.sha === v.sha256))
+        return false;
+    if (v.fonte === "HOBEX") {
+        incassi = unisciHobex(incassi, structuredClone(v.incassi));
+        for (const r of v.riepiloghi)
+            if (!riepiloghi.some((x) => x.sepaRef === r.sepaRef && x.circuito === r.circuito && x.tid === r.tid))
+                riepiloghi.push(r);
+    }
+    else {
+        incassi = unisciPerChiave(incassi, structuredClone(v.incassi));
+        assegnazioni[v.nome] = v.assegnazione ?? "";
+    }
+    files.push({ nome: v.nome, fonte: v.fonte, tipo: `${v.tipo} · dall'archivio`, righe: v.righe, da: v.da, a: v.a, avviso: v.avviso, sha: v.sha256 });
+    return true;
+}
+async function caricaDaArchivio() {
+    if (!indiceArchivio)
+        return;
+    if (!password) {
+        avviso("Sblocca prima i dati con la password.", "err");
+        mostraSblocco(true);
+        return;
+    }
+    const p = periodoControllo();
+    const scelti = fileNelPeriodo(indiceArchivio, p);
+    if (!scelti.length) {
+        avviso("Nell'archivio non ci sono file di questo periodo.", "info");
+        return;
+    }
+    if (datiDiProva)
+        svuota(true);
+    let n = 0;
+    for (const f of scelti) {
+        try {
+            const r = await fetch(`${CARTELLA}/${encodeURIComponent(f.file)}`, { cache: "no-store" });
+            if (!r.ok)
+                throw new Error(`HTTP ${r.status}`);
+            const c = await apriFileArchivio(validaFileArchivio(await r.json()), password);
+            for (const v of c.voci)
+                if ((!p || ((!v.da || v.da <= p.a) && (!v.a || v.a >= p.da))) && caricaVoce(v))
+                    n++;
+        }
+        catch (e) {
+            avviso(`${f.file}: ${e instanceof PasswordErrata ? "password diversa da quella dei dati" : e.message}`, "err");
+        }
+    }
+    pagamenti = null;
+    disegnaFile();
+    ricalcola();
+    avviso(n ? `${n} file caricati dall'archivio${p ? ` per il periodo dal ${fmtG(p.da)} al ${fmtG(p.a)}` : ""}.` : "I file dell'archivio di questo periodo sono già sulla schermata.", n ? "ok" : "info");
+}
+/** Riscarica il file originale di un file caricato dall'archivio (prova). */
+async function scaricaOriginale(nome) {
+    if (!indiceArchivio || !password)
+        return;
+    const sha = files.find((x) => x.nome === nome)?.sha;
+    const f = indiceArchivio.file.find((x) => x.voci.some((v) => v.sha256 === sha));
+    if (!f)
+        return;
+    const r = await fetch(`${CARTELLA}/${encodeURIComponent(f.file)}`, { cache: "no-store" });
+    const v = (await apriFileArchivio(validaFileArchivio(await r.json()), password)).voci.find((x) => x.sha256 === sha);
+    if (v)
+        await salvaFile(v.nome, new Blob([daBase64(v.originale)]));
+}
+/** Toglie il file solo dalla schermata: se è in coda per l'archivio, resta in coda. */
 function rimuoviFile(nome) {
     const i = files.findIndex((f) => f.nome === nome);
     if (i < 0)
@@ -289,7 +457,7 @@ function disegnaMappatura() {
             avviso("Scegli la colonna Importo o la colonna Entrate.", "err");
             return;
         }
-        aggiungiMovimenti(inAttesa.nome, inAttesa.fonte, inAttesa.tab, m);
+        aggiungiMovimenti(inAttesa.nome, inAttesa.fonte, inAttesa.tab, m, inAttesa.orig);
         inAttesa = null;
         disegnaMappatura();
         disegnaFile();
@@ -310,14 +478,16 @@ function disegnaFile() {
             return `<label class="assegna">${fonte === "BANCA" ? "Conto" : "Contratto"}<select data-assegna="${esc(f.nome)}"><option value="">— tutti / non indicato —</option>${opz.map(([v, t]) => `<option value="${esc(v)}" ${assegnazioni[f.nome] === v ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></label>`;
         };
         $(`#file-${fonte}`).innerHTML = l.length
-            ? l.map((f) => `<li><div><b>${esc(f.nome)}</b><span>${esc(f.tipo)} · ${f.righe} righe${f.da ? ` · ${fmtG(f.da)}${f.a !== f.da ? `–${fmtG(f.a)}` : ""}` : ""}</span>${f.avviso ? `<em>${esc(f.avviso)}</em>` : ""}${sel(f)}</div><button class="x" data-rimuovi="${esc(f.nome)}" aria-label="Rimuovi ${esc(f.nome)}">×</button></li>`).join("")
+            ? l.map((f) => `<li><div><b>${esc(f.nome)}</b><span>${esc(f.tipo)} · ${f.righe} righe${f.da ? ` · ${fmtG(f.da)}${f.a !== f.da ? `–${fmtG(f.a)}` : ""}` : ""}</span>${f.avviso ? `<em>${esc(f.avviso)}</em>` : ""}${sel(f)}${f.tipo.endsWith("dall'archivio") ? `<button class="link" data-originale="${esc(f.nome)}">Scarica l'originale</button>` : ""}</div><button class="x" data-rimuovi="${esc(f.nome)}" aria-label="Togli ${esc(f.nome)} dalla schermata (resta in archivio)">×</button></li>`).join("")
             : `<li class="vuoto">Nessun file</li>`;
     }
     document.querySelectorAll("[data-rimuovi]").forEach((b) => b.addEventListener("click", () => rimuoviFile(b.dataset.rimuovi)));
+    document.querySelectorAll("[data-originale]").forEach((b) => b.addEventListener("click", () => scaricaOriginale(b.dataset.originale)));
     document.querySelectorAll("[data-assegna]").forEach((s) => s.addEventListener("change", () => { assegnazioni[s.dataset.assegna] = s.value; ricalcola(); }));
     const nuovi = tidNonRegistrati();
     const box = $("#tidAvviso");
     box.hidden = nuovi.length === 0;
+    disegnaArchivio();
     box.innerHTML = nuovi.length ? `Nei file ci sono terminali non registrati: <b>${nuovi.map(esc).join(", ")}</b>. <a href="#pos">Registrali in Impostazioni → Terminali POS</a> per sapere a quale struttura appartengono.` : "";
     aggiornaPeriodo();
 }
@@ -746,6 +916,7 @@ async function scaricaFeed(nome, tipo) {
 const quando = (iso) => new Date(iso).toLocaleString("it-IT", { timeZone: "Europe/Rome", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
 const oreFa = (iso) => (Date.now() - Date.parse(iso)) / 3600000;
 async function avviaGithub() {
+    void scaricaIndiceArchivio();
     [metaPag, metaHobex, metaImp] = await Promise.all([
         scaricaFeed("pagamenti.json", "pagamenti"),
         scaricaFeed("hobex.json", "hobex"),
@@ -804,6 +975,7 @@ async function sblocca(pwd, silenzioso = false) {
         if (hob)
             caricaHobexAutomatico(hob);
         mostraSblocco(false);
+        disegnaArchivio();
         const pill = $("#stato-scatola");
         if (metaPag) {
             const vecchio = oreFa(metaPag.generated_at) > 20; // aggiornamento alle 6:37 e 11:37
@@ -1471,7 +1643,7 @@ function collegaEventi() {
         }
     });
     window.addEventListener("hashchange", mostraPagina);
-    window.addEventListener("beforeunload", (e) => { if (modificato)
+    window.addEventListener("beforeunload", (e) => { if (modificato || daArchiviare.length)
         e.preventDefault(); });
     collegaRegole();
     collegaBackup();

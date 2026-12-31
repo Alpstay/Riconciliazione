@@ -69,7 +69,7 @@ export async function decifra<T>(enc: Cifrato, password: string, aad: string): P
 }
 
 /** AAD: lega il contenuto al tipo di file, così un file non può essere scambiato con un altro. */
-export const aad = (tipo: "pagamenti" | "hobex" | "impostazioni"): string => `${APP}/${tipo}/1`;
+export const aad = (tipo: "pagamenti" | "hobex" | "impostazioni" | "archivio"): string => `${APP}/${tipo}/1`;
 
 export function valida<T extends Base>(v: unknown, tipo: string): T {
   const o = v as Partial<T> & { tipo?: string };

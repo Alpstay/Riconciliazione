@@ -1,4 +1,5 @@
-# Scarica i CSV Hobex dal server SFTP e pubblica hobex.json cifrato.
+# Scarica i CSV Hobex dal server SFTP e pubblica hobex.json cifrato (ultimi 62 giorni);
+# i file nuovi vanno anche nell'archivio storico (archivio/), che non si cancella mai.
 # Ogni giorno alle 7:20 e alle 13:20 ora italiana (orari GitHub in UTC) e a mano con "Run workflow".
 # Segreti e configurazione: tools/SFTP.md. Il registro di un repository pubblico è pubblico:
 # gli script non stampano mai credenziali né contenuti dei file.
@@ -48,9 +49,16 @@ jobs:
         env:
           RICONCILIAZIONE_PASSWORD: ${{ secrets.RICONCILIAZIONE_PASSWORD }}
         run: node tools/feed.mjs hobex "$RUNNER_TEMP/hobex"
+      - name: Archivia i file nuovi (archivio storico, non si cancella)
+        if: always() && steps.cfg.outputs.ok == 'true'
+        env:
+          RICONCILIAZIONE_PASSWORD: ${{ secrets.RICONCILIAZIONE_PASSWORD }}
+        run: node tools/archivio.mjs hobex "$RUNNER_TEMP/hobex"
       - name: Pubblica
         if: always() && steps.cfg.outputs.ok == 'true'
-        run: bash tools/github-commit.sh "Hobex SFTP $(TZ=Europe/Rome date '+%Y-%m-%d %H:%M')" hobex.json stato-hobex.txt
+        run: |
+          shopt -s nullglob
+          bash tools/github-commit.sh "Hobex SFTP $(TZ=Europe/Rome date '+%Y-%m-%d %H:%M')" hobex.json stato-hobex.txt archivio/*.json
       - name: Pulizia
         if: always()
         run: rm -rf "$RUNNER_TEMP/hobex"

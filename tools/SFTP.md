@@ -1,6 +1,6 @@
 # Hobex SFTP → hobex.json
 
-Il workflow `.github/workflows/hobex-sftp.yml` scarica ogni giorno (7:20 e 13:20 ora italiana) i CSV Hobex degli ultimi 62 giorni, li cifra in `hobex.json` e li pubblica. La pagina li carica da sola dopo la password.
+Il workflow `.github/workflows/hobex-sftp.yml` scarica ogni giorno (7:20 e 13:20 ora italiana) i CSV Hobex degli ultimi 62 giorni, li cifra in `hobex.json` e li pubblica. La pagina li carica da sola dopo la password. I CSV nuovi vanno anche nell'archivio storico `archivio/` (`tools/archivio.mjs hobex`), che non si cancella mai.
 
 ## Segreti (Settings → Secrets and variables → Actions)
 
