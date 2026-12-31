@@ -55,6 +55,7 @@ nav a:hover{background:var(--soft)}nav a.attivo{background:var(--pine);color:var
   <div class="gruppo">Controllo</div>
   <a href="#controllo">Controllo pagamenti <span class="nb" id="b-controllo"></span></a>
   <a href="#resoconto">Resoconto</a>
+  <a href="#caparre">Caparre <span class="nb" id="b-caparre"></span></a>
   <a href="#quadratura">Quadratura giornaliera <span class="nb" id="b-quadratura"></span></a>
   <a href="#accrediti">Accrediti Hobex <span class="nb" id="b-accrediti"></span></a>
   <a href="#carica">Carica file</a>
@@ -186,6 +187,26 @@ main{min-width:0}
     </div>
     <p id="resocontoCopertura"></p>
     <div id="resocontoCorpo"></div>
+  </section>
+
+  <style>
+  .cap-stato{display:inline-block;padding:2px 10px;border-radius:999px;font-size:13px;font-weight:700;white-space:nowrap}
+  .cap-stato.aperta{background:var(--warnb);color:var(--warn)}.cap-stato.fisc{background:var(--okb);color:var(--ok)}.cap-stato.rimb{background:var(--neub);color:var(--neu)}
+  #capCorpo .rkpi{margin-top:6px}
+  </style>
+  <section class="pagina" id="p-caparre" hidden>
+    <h1>Caparre</h1>
+    <p class="intro">Caparre pagate dagli ospiti prima dell'arrivo, per struttura e periodo: quelle ancora <b>aperte</b> (incassate senza documento fiscale) e quelle già <b>fiscalizzate</b> (finite in una ricevuta o fattura). Lo stato è calcolato alla data «al»: per la lista di fine mese scegli il mese, anche se la apri qualche giorno dopo.</p>
+    <form class="rsel" id="formCaparre">
+      <label>Struttura<select id="capStruttura"></select></label>
+      <label>Dal<input type="date" id="capDa" required></label>
+      <label>al<input type="date" id="capA" required></label>
+      <div class="seg" role="group" aria-label="Periodo rapido"><button type="button" data-cper="mese-scorso">Mese scorso</button><button type="button" data-cper="mese">Questo mese</button><button type="button" data-cper="anno">Da inizio anno</button></div>
+      <button class="primario" type="submit" id="btnCaparre">Mostra caparre</button>
+      <button type="button" id="btnExcelCaparre">Scarica Excel</button>
+    </form>
+    <p class="nota solo-github">Su questa pagina i dati arrivano dal file aggiornato due volte al giorno: solo gli ultimi 62 giorni, carta e bonifico, stato all'ultimo aggiornamento. Per periodi più lunghi e lo stato esatto a fine mese apri la piattaforma da claude.ai (lettura in diretta da La Scatola).</p>
+    <div id="capCorpo"><p class="vuoto">Scegli struttura e periodo, poi «Mostra caparre».</p></div>
   </section>
 
   <section class="pagina" id="p-quadratura" hidden>

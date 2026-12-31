@@ -122,3 +122,35 @@ export function creaExcelResoconto(r: import("./resoconto.js").Resoconto, nomeSt
   XLSX.utils.book_append_sheet(wb, foglio(s, [22, 8, 13, 15, 19, 15, 18, 17, 11, 13, 16, 18, 13, 16]), "Per struttura");
   return XLSX.write(wb, { bookType: "xlsx", type: "array" });
 }
+
+const METODO: Record<string, string> = { CREDIT_CARD: "Carta", BANK_TRANSFER: "Bonifico", PAYPAL: "PayPal", CASH: "Contanti" };
+const STATO_CAPARRA: Record<string, string> = { APERTA: "Aperta", FISCALIZZATA: "Fiscalizzata", RIMBORSATA: "Rimborsata" };
+
+/** Excel delle caparre: un foglio per stato (aperte, fiscalizzate, rimborsate) e il riepilogo per struttura. */
+export function creaExcelCaparre(e: import("./caparre.js").ElencoCaparre, nomeStruttura: (id: string) => string): ArrayBuffer {
+  const wb = XLSX.utils.book_new();
+  const intest = ["Data pagamento", "Struttura", "Importo (€)", "Rimborsato (€)", "Netto (€)", "Metodo", "Tipo", "N° prenotazione", "Intestatario", "Stato al " + fmtG(e.a), "Documento", "Data documento", "Fiscalizzata dopo il", "ID pagamento Slope"];
+  const riga = (c: import("./caparre.js").Caparra) => [
+    fmtG(c.giorno), nomeStruttura(c.propertyId), c.importo, c.rimborsato, c.netto, METODO[c.metodo] ?? c.metodo, c.tipo === "DEPOSIT" ? "Deposito" : "Caparra",
+    c.numeroPrenotazione ?? "", c.ospite ?? "", STATO_CAPARRA[c.stato], c.documento ? `${c.documento.tipo === "INVOICE" ? "Fattura" : c.documento.tipo === "RECEIPT" ? "Ricevuta" : c.documento.tipo} ${c.documento.numero}` : "",
+    c.documento ? fmtG(c.documento.data) : "", c.fiscalizzataDopo ? fmtG(c.fiscalizzataDopo) : "", c.paymentId,
+  ];
+  const larg = [14, 20, 12, 14, 12, 10, 10, 15, 26, 18, 18, 14, 18, 38];
+  for (const [stato, nome] of [["APERTA", "Aperte"], ["FISCALIZZATA", "Fiscalizzate"], ["RIMBORSATA", "Rimborsate"]] as const) {
+    const l = e.caparre.filter((c) => c.stato === stato);
+    if (stato === "RIMBORSATA" && !l.length) continue;
+    const t: unknown[][] = [intest, ...l.map(riga)];
+    t.push(["Totale", `${l.length} ${l.length === 1 ? "caparra" : "caparre"}`, l.reduce((s, c) => s + c.importo, 0), l.reduce((s, c) => s + c.rimborsato, 0), l.reduce((s, c) => s + c.netto, 0)]);
+    XLSX.utils.book_append_sheet(wb, foglio(t, larg), nome);
+  }
+  const strutture = [...new Set(e.caparre.map((c) => c.propertyId))];
+  const r: unknown[][] = [["Struttura", "Aperte (n)", "Aperte netto (€)", "Fiscalizzate (n)", "Fiscalizzate netto (€)", "Rimborsate (n)"]];
+  for (const p of strutture) {
+    const l = e.caparre.filter((c) => c.propertyId === p);
+    const s = (st: string) => l.filter((c) => c.stato === st);
+    r.push([nomeStruttura(p), s("APERTA").length, s("APERTA").reduce((a, c) => a + c.netto, 0), s("FISCALIZZATA").length, s("FISCALIZZATA").reduce((a, c) => a + c.netto, 0), s("RIMBORSATA").length]);
+  }
+  r.push([], [`Caparre pagate dal ${fmtG(e.da)} al ${fmtG(e.a)}; stato ${e.statoAllaData ? `al ${fmtG(e.a)} (data di emissione dei documenti fiscali)` : `all'ultimo aggiornamento dei dati (${e.letto})`}. Letto il ${e.letto}.`]);
+  XLSX.utils.book_append_sheet(wb, foglio(r, [24, 12, 18, 16, 22, 15]), "Riepilogo");
+  return XLSX.write(wb, { bookType: "xlsx", type: "array" });
+}

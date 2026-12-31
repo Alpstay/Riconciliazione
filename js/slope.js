@@ -44,7 +44,7 @@ async function chiama(mcp, input) {
         throw e;
     }
 }
-async function tutte(mcp, view, filters, avanzamento) {
+export async function tutte(mcp, view, filters, avanzamento) {
     const out = [];
     let cursor;
     do {
@@ -55,7 +55,7 @@ async function tutte(mcp, view, filters, avanzamento) {
     } while (cursor);
     return out;
 }
-async function aBlocchi(mcp, view, campo, valori) {
+export async function aBlocchi(mcp, view, campo, valori) {
     const blocchi = [];
     for (let i = 0; i < valori.length; i += 50)
         blocchi.push(valori.slice(i, i + 50));

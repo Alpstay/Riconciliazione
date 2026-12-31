@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { decodifica, leggiCsv, leggiHobex, unisciHobex, proponiMappatura, leggiMovimenti, dataOraRoma, importo } from "../src/parse.js";
 import { riconcilia, bonificiHobex, controlliHobex, quadratura } from "../src/match.js";
 import { calcolaResoconto } from "../src/resoconto.js";
+import { caparreDaFeed, statoCaparra, totali } from "../src/caparre.js";
 import { IMPOSTAZIONI_DEFAULT, migraImpostazioni, type Incasso, type PagamentoSlope, type RiepilogoHobex } from "../src/types.js";
 
 let errori = 0;
@@ -148,6 +149,28 @@ verifica(ro.righe.some((r) => r.stato === "PREAUT_APERTA" && r.incassi[0].lordo 
 verifica(!ro.righe.some((r) => r.stato === "MANCA_SU_SLOPE"), "nessuna operazione POS finisce per errore in «manca su Slope»");
 const qo = quadratura(ro, slOp, imp).find((x) => x.giorno === "2024-03-10")!;
 verifica(qo.posLordo === 490, `quadratura: incassi POS netti 70 + 420 + 0 + 0 = 490 (${qo.posLordo})`);
+
+// caparre: stato alla data di riferimento (fine mese)
+{
+  const ric = { id: "d1", numero: "2105-0003", tipo: "RECEIPT", data: "2026-12-06", annullato: false };
+  verifica(statoCaparra({ netto: 500 }, [], "2026-11-30").stato === "APERTA", "caparra senza documento → aperta");
+  verifica(statoCaparra({ netto: 500 }, [ric], "2026-12-31").stato === "FISCALIZZATA", "documento emesso entro la data → fiscalizzata");
+  const dopo = statoCaparra({ netto: 500 }, [ric], "2026-11-30");
+  verifica(dopo.stato === "APERTA" && dopo.fiscalizzataDopo === "2026-12-06", "a fine novembre era aperta, fiscalizzata il 6 dicembre");
+  verifica(statoCaparra({ netto: 500 }, [{ ...ric, annullato: true }], "2026-12-31").stato === "APERTA", "documento annullato non chiude la caparra");
+  verifica(statoCaparra({ netto: 0 }, [], "2026-12-31").stato === "RIMBORSATA", "caparra rimborsata per intero → rimborsata");
+  const base = { minuti: null, rimborsato: 0, metodo: "CREDIT_CARD", incassato: true };
+  const feed: PagamentoSlope[] = [
+    { ...base, paymentId: "c1", propertyId: "S", giorno: "2026-11-05", importo: 300, tipo: "EARNEST", orderId: null },
+    { ...base, paymentId: "c2", propertyId: "S", giorno: "2026-11-20", importo: 200.1, tipo: "EARNEST", orderId: "o2", numeroPrenotazione: 42 },
+    { ...base, paymentId: "c3", propertyId: "A", giorno: "2026-11-21", importo: 99, tipo: "EARNEST", orderId: null },
+    { ...base, paymentId: "s1", propertyId: "S", giorno: "2026-11-22", importo: 800, tipo: "BALANCE", orderId: "o2" },
+    { ...base, paymentId: "c4", propertyId: "S", giorno: "2026-12-01", importo: 50, tipo: "EARNEST", orderId: null },
+  ];
+  const e = caparreDaFeed(feed, "S", "2026-11-01", "2026-11-30", "oggi");
+  verifica(e.caparre.length === 2 && e.caparre.every((c) => c.propertyId === "S" && c.tipo === "EARNEST"), "elenco: solo caparre della struttura e del periodo (saldi esclusi)");
+  verifica(totali(e.caparre.filter((c) => c.stato === "APERTA")).netto === 300 && e.caparre.find((c) => c.paymentId === "c2")?.stato === "FISCALIZZATA", "dal file: senza ordine → aperta, con ordine → fiscalizzata");
+}
 
 console.log(errori ? `\n${errori} verifiche fallite` : "\nTutte le verifiche superate");
 process.exit(errori ? 1 : 0);

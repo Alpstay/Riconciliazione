@@ -9,7 +9,7 @@ export const SERVER = "La Scatola";
 const TOOL = "query_curated_view";
 
 interface McpErrore { code: string; message: string; retryable?: boolean; retryAfterMs?: number }
-interface Mcp {
+export interface Mcp {
   callTool(server: string, tool: string, input?: unknown, options?: unknown): Promise<{ payload?: unknown }>;
 }
 
@@ -19,10 +19,10 @@ interface RigaPagamento {
   payment_id: string; property_id: string; date: string; amount: number; refunded_amount: number | null;
   type: string; method: string; order_id: string | null; is_collected?: boolean | null;
 }
-interface RigaSaldo { order_id: string; order_number: number }
-interface RigaContatto { order_id: string; booker_type: string | null; first_name: string | null; last_name: string | null; organization_name: string | null }
+export interface RigaSaldo { order_id: string; order_number: number }
+export interface RigaContatto { order_id: string; booker_type: string | null; first_name: string | null; last_name: string | null; organization_name: string | null }
 
-type Filtro = { field: string; op: "eq" | "neq" | "lt" | "lte" | "gt" | "gte" | "in"; value: unknown };
+export type Filtro = { field: string; op: "eq" | "neq" | "lt" | "lte" | "gt" | "gte" | "in"; value: unknown };
 
 export class ErroreScatola extends Error {
   constructor(public code: string, message: string) { super(message); }
@@ -62,7 +62,7 @@ async function chiama<T>(mcp: Mcp, input: Record<string, unknown>): Promise<Pagi
   }
 }
 
-async function tutte<T>(mcp: Mcp, view: string, filters: Filtro[], avanzamento?: (n: number) => void): Promise<T[]> {
+export async function tutte<T>(mcp: Mcp, view: string, filters: Filtro[], avanzamento?: (n: number) => void): Promise<T[]> {
   const out: T[] = [];
   let cursor: string | null | undefined;
   do {
@@ -74,7 +74,7 @@ async function tutte<T>(mcp: Mcp, view: string, filters: Filtro[], avanzamento?:
   return out;
 }
 
-async function aBlocchi<T>(mcp: Mcp, view: string, campo: string, valori: string[]): Promise<T[]> {
+export async function aBlocchi<T>(mcp: Mcp, view: string, campo: string, valori: string[]): Promise<T[]> {
   const blocchi: string[][] = [];
   for (let i = 0; i < valori.length; i += 50) blocchi.push(valori.slice(i, i + 50));
   const out: T[] = [];
