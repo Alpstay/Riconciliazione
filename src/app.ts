@@ -5,7 +5,7 @@ import { decodifica, leggiCsv, leggiHobex, leggiMovimenti, proponiMappatura, uni
 import { bonificiHobex, valore, commissioneAttesa, controlliHobex, dataRiga, fmtG, quadratura, riconcilia, terminale, type AnomaliaHobex, type Assegnazioni, type Bonifico, type Quadratura, type Risultato } from "./match.js";
 import { cercaSaldiAperti, leggiPagamenti, spiegaErrore, SERVER } from "./slope.js";
 import { creaExcel, creaExcelCaparre, creaExcelResoconto, ETICHETTE, leggiExcel } from "./excel.js";
-import { defalcatePerGiorno, leggiCaparre, totali, vecchia, type Caparra, type ElencoCaparre } from "./caparre.js";
+import { componiCaparre, defalcatePerGiorno, leggiCaparre, totali, vecchia, type Caparra, type ElencoCaparre } from "./caparre.js";
 import { calcolaResoconto, type Raggruppa, type Resoconto, type Voci } from "./resoconto.js";
 import { guidaRiga, type AzionePasso } from "./guida.js";
 import { ESEMPIO } from "./esempio.js";
@@ -902,10 +902,14 @@ async function cercaCaparre(): Promise<void> {
   const box = $("#capCorpo");
   if (!da || !a) { box.innerHTML = `<p class="vuoto">Scegli le date dal … al ….</p>`; return; }
   if (da > a) { box.innerHTML = `<p class="avviso err">La data «dal» è dopo la data «al».</p>`; return; }
-  if (modo === "github" || !mcp) {
-    box.innerHTML = `<p class="avviso err">La lista delle caparre legge La Scatola in diretta (date di emissione dei documenti fiscali): apri la piattaforma da claude.ai con il connettore La Scatola attivo.</p>`;
+  if (modo === "github") {
+    if (!feedPag || !metaPag) { box.innerHTML = `<p class="avviso err">Sblocca prima i dati con la password (riquadro in alto o «Carica file», passo 1).</p>`; return; }
+    if (!feedPag.caparre) { box.innerHTML = `<p class="avviso err">Il file dei dati non contiene ancora le caparre: arriveranno con il prossimo aggiornamento automatico (6:37 o 11:37). Lo stato dell'ultimo aggiornamento è in «Carica file».</p>`; return; }
+    ultimeCaparre = componiCaparre(feedPag.caparre, propertyId, da, a, new Date(metaPag.generated_at).toLocaleString("it-IT", { timeZone: "Europe/Rome" }));
+    disegnaCaparre();
     return;
   }
+  if (!mcp) { box.innerHTML = `<p class="avviso err">Serve il connettore La Scatola: apri la piattaforma da claude.ai con il connettore attivo.</p>`; return; }
   caparreInCorso = true;
   ($("#btnCaparre") as HTMLButtonElement).disabled = true;
   box.innerHTML = `<p class="vuoto">Leggo La Scatola…</p>`;
@@ -937,7 +941,7 @@ function disegnaCaparre(): void {
   const apTutte = e.caparre.filter((c) => c.stato === "APERTA");
   const ap = apTutte.filter((c) => !vecchia(c, e.a)), apVecchie = apTutte.filter((c) => vecchia(c, e.a));
   const ri = e.caparre.filter((c) => c.stato === "RIMBORSATA"), dv = e.caparre.filter((c) => c.stato === "DA_VERIFICARE");
-  const tA = totali(apTutte), tF = totali(fi), tV = totali(apVecchie);
+  const tA = totali(ap), tF = totali(fi), tV = totali(apVecchie);
   const kpi = (et: string, v: string, sotto: string, cls = "") => `<div class="rk ${cls}"><span>${esc(et)}</span><b>${v}</b><small>${esc(sotto)}</small></div>`;
   const metodo = (c: Caparra) => esc(METODO_IT[c.metodo] ?? c.metodo);
   const pren = (c: Caparra) => c.numeroPrenotazione ?? `<small class="vuoto">${c.documento || c.fiscalizzataDopo ? "—" : "non collegata"}</small>`;
@@ -962,15 +966,14 @@ function disegnaCaparre(): void {
   const tabA = (l: Caparra[], vuoto: string) => { const t = totali(l); return `<div class="scroll"><table class="bon stack"><thead><tr><th>Pagata il</th>${thCasa}<th class="num">Importo</th><th class="num">Rimborsato</th><th class="num">Netto</th><th>Metodo</th><th>Prenotazione</th><th>Intestatario</th><th>Nota</th></tr></thead>
     <tbody>${l.map(rigaA).join("") || `<tr><td colspan="${8 + nc}" class="vuoto">${esc(vuoto)}</td></tr>`}</tbody>
     ${l.length ? `<tfoot><tr><td>Totale</td>${tutte ? "<td></td>" : ""}<td class="num">${euro(t.importo)}</td><td class="num">${t.importo !== t.netto ? euro(-(t.importo - t.netto)) : ""}</td><td class="num">${euro(t.netto)}</td><td colspan="4">${nCaparre(t.n)}</td></tr></tfoot>` : ""}</table></div>`; };
-  const perCasaAperte = tutte ? ORDINE_CASE.map((p) => { const t = totali(apTutte.filter((c) => c.propertyId === p)), v = totali(apVecchie.filter((c) => c.propertyId === p)); return `<tr><td>${esc(nomeStruttura(p))}</td><td class="num">${t.n}</td><td class="num">${euro(t.netto)}</td><td class="num">${v.n || ""}</td><td class="num">${v.n ? euro(v.netto) : ""}</td></tr>`; }).join("") : "";
+  const perCasaAperte = tutte ? ORDINE_CASE.map((p) => { const t = totali(ap.filter((c) => c.propertyId === p)); return `<tr><td>${esc(nomeStruttura(p))}</td><td class="num">${t.n}</td><td class="num">${euro(t.netto)}</td></tr>`; }).join("") : "";
 
   box.innerHTML = `
     ${(e.problemi ?? []).map((a) => `<p class="avviso err">${esc(a)}</p>`).join("")}
     <p class="nota">${esc(tutte ? "Tutte le strutture" : nomeStruttura(e.propertyId))} · letto da La Scatola il ${esc(e.letto)}</p>
     <div class="rkpi">
       ${kpi(`Fiscalizzate dal ${fmtG(e.da)} al ${fmtG(e.a)}`, euro(tF.netto), `${nCaparre(tF.n)} scalate in ricevute o fatture`, "pos")}
-      ${kpi(`Aperte al ${fmtG(e.a)}`, euro(tA.netto), `${nCaparre(tA.n)} senza documento fiscale`, tA.n ? "neg" : "pos")}
-      ${tV.n ? kpi("di cui pagate da più di un anno", euro(tV.netto), `${nCaparre(tV.n)}: da sistemare su Slope`, "neg") : ""}
+      ${kpi(`Aperte al ${fmtG(e.a)}`, euro(tA.netto), `${nCaparre(tA.n)} non ancora fiscalizzate`, tA.n ? "neg" : "pos")}
       ${dv.length ? kpi("Da verificare", euro(totali(dv).netto), `${nCaparre(dv.length)} con documento in sospeso`, "neg") : ""}
     </div>
     <h2 class="sez">Caparre fiscalizzate (defalcate) dal ${fmtG(e.da)} al ${fmtG(e.a)}</h2>
@@ -978,10 +981,10 @@ function disegnaCaparre(): void {
     ${matrice}
     ${fi.length ? `<details class="anom"><summary>Dettaglio per documento (${nCaparre(fi.length)})</summary>${dettF}</details>` : ""}
     <h2 class="sez">Caparre aperte al ${fmtG(e.a)} (${ap.length})</h2>
-    <p class="nota">Caparre incassate fino al ${fmtG(e.a)} e non ancora scalate in un documento emesso entro quella data, qualunque sia il mese di pagamento. «Scalata il …» = chiusa dopo il ${fmtG(e.a)}. Le caparre ancora senza documento non sono collegate alla prenotazione su La Scatola: cercale su Slope con data, importo e metodo.</p>
-    ${tutte ? `<div class="scroll"><table class="bon stack"><thead><tr><th>Struttura</th><th class="num">Aperte</th><th class="num">Aperte (netto)</th><th class="num">di cui oltre un anno</th><th class="num">oltre un anno (netto)</th></tr></thead><tbody>${perCasaAperte}</tbody></table></div>` : ""}
+    <p class="nota">Caparre incassate fino al ${fmtG(e.a)} (nell'ultimo anno) e non ancora scalate in un documento emesso entro quella data, qualunque sia il mese di pagamento. «Scalata il …» = chiusa dopo il ${fmtG(e.a)}. Le caparre ancora senza documento non sono collegate alla prenotazione su La Scatola: cercale su Slope con data, importo e metodo.</p>
+    ${tutte ? `<div class="scroll"><table class="bon stack"><thead><tr><th>Struttura</th><th class="num">Aperte</th><th class="num">Aperte (netto)</th></tr></thead><tbody>${perCasaAperte}</tbody></table></div>` : ""}
     ${tabA(ap, "Nessuna caparra aperta.")}
-    ${apVecchie.length ? `<h2 class="sez">Aperte da più di un anno (${apVecchie.length})</h2><p class="nota">Pagate prima del ${fmtG(spostaGiorno(e.a, -365))} e mai scalate: di solito prenotazioni annullate, no-show o caparre trattenute da sistemare su Slope (rimborso, documento o storno).</p>${tabA(apVecchie, "")}` : ""}
+    ${apVecchie.length ? `<details class="anom"><summary>Escluse dal totale: ${nCaparre(tV.n)} pagate prima del ${fmtG(spostaGiorno(e.a, -365))}, ${euro(tV.netto)} (presunte fiscalizzate)</summary><p class="nota">Le caparre vengono sempre fiscalizzate al 100%. La Scatola conserva i documenti fiscali solo degli ultimi 13 mesi circa: per queste caparre il documento non è disponibile, quindi si considerano già fiscalizzate.</p>${tabA(apVecchie, "")}</details>` : ""}
     ${dv.length ? `<h2 class="sez">Da verificare (${dv.length})</h2><p class="nota">La Scatola collega questi pagamenti a un documento non ancora letto: controllali su Slope.</p>${tabA(dv, "")}` : ""}
     ${ri.length ? `<h2 class="sez">Rimborsate per intero (${ri.length})</h2>${tabA(ri, "")}` : ""}`;
   const b = $("#b-caparre"); b.textContent = ap.length ? String(ap.length) : ""; b.className = `nb ${ap.length ? "warn" : ""}`;

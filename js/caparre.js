@@ -105,138 +105,157 @@ export async function periodoRobusto(mcp, view, base, da, a, giorniSaltati, avan
 }
 const fmt = (g) => g.split("-").reverse().join("/");
 const elencoGiorni = (l) => l.length === 1 ? `il ${fmt(l[0])}` : `${l.length} giorni (${l.map(fmt).join(", ")})`;
-const TIPI_DOC_VALIDI = ["INVOICE", "RECEIPT"];
+export const TIPI_DOC_VALIDI = ["INVOICE", "RECEIPT"];
+export const MOTIVI_INCERTI = ["fiscal_detail_pending", "fiscal_document_not_mirrored", "ambiguous"];
 const oggiRoma = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Rome" }).format(new Date());
-/** Documenti validi (ricevute e fatture non annullate) emessi in [da, a], con i pagamenti di caparra collegati. */
-async function caparreNeiDocumenti(mcp, prop, da, a, problemi, cosa, avanzamento, op) {
-    const saltatiG = [];
-    const docs = (await periodoRobusto(mcp, "curated_fiscal_documents", prop, da, a, saltatiG, (n) => avanzamento(`Leggo i documenti fiscali ${cosa}… ${n}`), op, "issue_date"))
-        .filter((d) => !d.is_voided && TIPI_DOC_VALIDI.includes(d.document_type));
-    if (saltatiG.length)
-        problemi.push(`La Scatola non ha restituito i documenti fiscali ${cosa} emessi ${elencoGiorni(saltatiG)}: i totali possono essere incompleti. Riprova più tardi.`);
-    const doc = new Map(docs.map((x) => [x.fiscal_document_id, { id: x.fiscal_document_id, numero: x.number ?? "", tipo: x.document_type, data: String(x.issue_date).slice(0, 10), annullato: false }]));
-    if (!doc.size)
-        return [];
-    avanzamento(`Cerco le caparre nei documenti ${cosa} (${doc.size} documenti)…`);
-    const saltati = new Set();
-    const legami = await blocchiRobusti(mcp, "curated_fiscal_document_payments", "fiscal_document_id", [...doc.keys()], saltati, op, [{ field: "type", op: "in", value: TIPI_CAPARRA }]);
-    if (saltati.size)
-        problemi.push(`Per ${saltati.size === 1 ? "un documento fiscale" : `${saltati.size} documenti fiscali`} ${cosa} La Scatola non ha restituito i pagamenti collegati: i totali possono essere incompleti.`);
-    return legami.filter((l) => doc.has(l.fiscal_document_id)).map((l) => ({ legame: l, doc: doc.get(l.fiscal_document_id) }));
-}
-const daLegame = (l, giorno) => {
-    const importo = Number(l.amount) || 0, rimborsato = Number(l.refunded_amount) || 0;
-    return {
-        paymentId: l.payment_id, propertyId: l.property_id, giorno, importo, rimborsato, netto: Math.round((importo - rimborsato) * 100) / 100,
-        metodo: l.method, tipo: l.type, incassato: l.is_collected !== false, orderId: null,
-    };
-};
+const r2 = (n) => Math.round(n * 100) / 100;
 /**
- * Lettura in diretta da La Scatola (artefatto su claude.ai con il connettore):
- * fiscalizzate = caparre scalate in documenti emessi in [da, a]; aperte = situazione alla data `a`.
+ * Elenco a una data dai dati grezzi: fiscalizzate = scalate in documenti emessi in [da, a] (il primo, se più d'uno);
+ * aperte al `a` = pagate entro `a` e senza documento oggi, più quelle pagate entro `a` e scalate dopo `a`.
+ */
+export function componiCaparre(d, propertyId, da, a, letto, problemi = []) {
+    const prop = (c) => !propertyId || c.propertyId === propertyId;
+    const netto = (c) => r2(c.importo - c.rimborsato);
+    const crea = (c, x) => ({
+        paymentId: c.paymentId, propertyId: c.propertyId, giorno: c.giorno, importo: c.importo, rimborsato: c.rimborsato, netto: netto(c),
+        metodo: c.metodo, tipo: c.tipo, incassato: c.incassato, orderId: c.orderId ?? null,
+        ...(c.numeroPrenotazione !== undefined ? { numeroPrenotazione: c.numeroPrenotazione } : {}),
+        ...(c.ospite ? { ospite: c.ospite } : {}), ...(c.motivo ? { motivo: c.motivo } : {}), ...x,
+    });
+    const out = new Map();
+    const avvisi = [...problemi];
+    if (da < d.docDa)
+        avvisi.push(`I documenti fiscali disponibili partono dal ${fmt(d.docDa)}: le caparre scalate prima non sono nel totale delle fiscalizzate.`);
+    if (a > d.docA)
+        avvisi.push(`I dati arrivano al ${fmt(d.docA)}.`);
+    // documenti per caparra, dal più vecchio
+    const docs = new Map();
+    for (const c of d.scalate)
+        if (prop(c) && c.documento)
+            (docs.get(c.paymentId) ?? docs.set(c.paymentId, []).get(c.paymentId)).push(c);
+    for (const l of docs.values())
+        l.sort((x, y) => x.documento.data.localeCompare(y.documento.data));
+    for (const [id, l] of docs) {
+        const primo = l[0], g = primo.documento.data;
+        if (g >= da && g <= a)
+            out.set(id, crea(primo, { stato: "FISCALIZZATA", documento: primo.documento }));
+        else if (g > a && primo.giorno <= a)
+            out.set(id, crea(primo, { stato: Math.abs(netto(primo)) < 0.005 ? "RIMBORSATA" : "APERTA", fiscalizzataDopo: g }));
+    }
+    for (const c of d.aperte) {
+        if (!prop(c) || c.giorno > a || out.has(c.paymentId) || docs.has(c.paymentId))
+            continue;
+        out.set(c.paymentId, crea(c, { stato: Math.abs(netto(c)) < 0.005 ? "RIMBORSATA" : "APERTA" }));
+    }
+    const annoPrima = spostaGiorno(a, -365);
+    for (const c of d.incerte) {
+        if (!prop(c) || c.giorno > a || c.giorno < annoPrima || out.has(c.paymentId) || docs.has(c.paymentId))
+            continue;
+        out.set(c.paymentId, crea(c, { stato: "DA_VERIFICARE" }));
+    }
+    const caparre = [...out.values()].sort((x, y) => (x.documento?.data ?? x.giorno).localeCompare(y.documento?.data ?? y.giorno) || x.paymentId.localeCompare(y.paymentId));
+    return { da, a, propertyId, fonte: "scatola", statoAllaData: true, caparre, letto, problemi: avvisi };
+}
+/** Riga di curated_payment_orders → caparra grezza (giorno locale di Ortisei). */
+export const grezzaDaPagamento = (r) => ({
+    paymentId: r.payment_id, propertyId: r.property_id, giorno: dataOraRoma(r.date)?.giorno ?? String(r.date).slice(0, 10),
+    importo: Number(r.amount) || 0, rimborsato: Number(r.refunded_amount) || 0, metodo: r.method, tipo: r.type,
+    incassato: r.is_collected !== false, orderId: r.order_id, motivo: r.unresolved_reason ?? null,
+});
+/** Riga di curated_fiscal_document_payments + documento → caparra scalata. */
+export const grezzaDaLegame = (l, doc) => ({
+    paymentId: l.payment_id, propertyId: l.property_id, giorno: dataOraRoma(l.date)?.giorno ?? String(l.date).slice(0, 10),
+    importo: Number(l.amount) || 0, rimborsato: Number(l.refunded_amount) || 0, metodo: l.method, tipo: l.type,
+    incassato: l.is_collected !== false, documento: doc,
+});
+/** Documento valido (ricevuta o fattura non annullata) da una riga di curated_fiscal_documents, altrimenti null. */
+export const documentoValido = (x) => x.is_voided || !TIPI_DOC_VALIDI.includes(x.document_type) ? null : { id: x.fiscal_document_id, numero: x.number ?? "", tipo: x.document_type, data: String(x.issue_date).slice(0, 10), annullato: false };
+/** Aggiunge n° prenotazione e intestatario (mappe per ordine) e l'ordine delle caparre scalate (mappa per pagamento). */
+export function arricchisci(d, ordinePag, numero, nome) {
+    for (const c of [...d.scalate, ...d.aperte, ...d.incerte]) {
+        if (!c.orderId && ordinePag.has(c.paymentId))
+            c.orderId = ordinePag.get(c.paymentId);
+        if (c.orderId && numero.has(c.orderId))
+            c.numeroPrenotazione = numero.get(c.orderId);
+        if (c.orderId && nome.has(c.orderId))
+            c.ospite = nome.get(c.orderId);
+    }
+}
+/**
+ * Lettura in diretta da La Scatola (artefatto su claude.ai con il connettore): documenti emessi da `da` a oggi,
+ * caparre senza documento e con documento in sospeso, poi prenotazioni e intestatari; il calcolo è componiCaparre.
  */
 export async function leggiCaparre(mcp, propertyId, da, a, avanzamento, op = {}) {
     const problemi = [];
     const prop = propertyId ? [{ field: "property_id", op: "eq", value: propertyId }] : [];
     const tipo = { field: "type", op: "in", value: TIPI_CAPARRA };
     const oggi = op.oggi ?? oggiRoma();
-    const caparre = new Map();
-    // 1. fiscalizzate nel periodo: per data del documento (la prima, se una caparra compare in più documenti)
-    for (const { legame, doc } of await caparreNeiDocumenti(mcp, prop, da, a, problemi, "del periodo", avanzamento, op)) {
-        const g = dataOraRoma(legame.date)?.giorno ?? String(legame.date).slice(0, 10);
-        const c = caparre.get(legame.payment_id);
-        if (c?.documento && c.documento.data <= doc.data)
-            continue;
-        caparre.set(legame.payment_id, { ...daLegame(legame, g), stato: "FISCALIZZATA", documento: doc });
+    const docA = a > oggi ? a : oggi;
+    const d = { docDa: da, docA, scalate: [], aperte: [], incerte: [] };
+    // 1. documenti emessi da `da` a oggi (servono anche quelli dopo `a`: dicono quali caparre erano ancora aperte)
+    const saltatiG = [];
+    const docs = await periodoRobusto(mcp, "curated_fiscal_documents", prop, da, docA, saltatiG, (n) => avanzamento(`Leggo i documenti fiscali… ${n}`), op, "issue_date");
+    if (saltatiG.length)
+        problemi.push(`La Scatola non ha restituito i documenti fiscali emessi ${elencoGiorni(saltatiG)}: i totali possono essere incompleti. Riprova più tardi.`);
+    const doc = new Map();
+    for (const x of docs) {
+        const v = documentoValido(x);
+        if (v)
+            doc.set(v.id, v);
     }
-    // 2a. aperte alla data: caparre pagate entro `a` che ancora oggi non hanno un documento
+    if (doc.size) {
+        avanzamento(`Cerco le caparre nei documenti (${doc.size} documenti)…`);
+        const saltati = new Set();
+        const legami = await blocchiRobusti(mcp, "curated_fiscal_document_payments", "fiscal_document_id", [...doc.keys()], saltati, op, [tipo]);
+        if (saltati.size)
+            problemi.push(`Per ${saltati.size === 1 ? "un documento fiscale" : `${saltati.size} documenti fiscali`} La Scatola non ha restituito i pagamenti collegati: i totali possono essere incompleti.`);
+        for (const l of legami) {
+            const v = doc.get(l.fiscal_document_id);
+            if (v)
+                d.scalate.push(grezzaDaLegame(l, v));
+        }
+    }
+    // 2. caparre che oggi non hanno documento, e quelle con documento in sospeso
     avanzamento("Leggo le caparre aperte…");
-    const aperte = await conRiprova(() => tutte(mcp, "curated_payment_orders", [...prop, tipo, { field: "unresolved_reason", op: "eq", value: "no_fiscal_document" }, { field: "date", op: "lt", value: spostaGiorno(a, 2) }]), 3, op.attesa);
-    for (const r of aperte) {
-        const g = dataOraRoma(r.date)?.giorno;
-        if (!g || g > a || caparre.has(r.payment_id))
-            continue;
-        const importo = Number(r.amount) || 0, rimborsato = Number(r.refunded_amount) || 0, netto = Math.round((importo - rimborsato) * 100) / 100;
-        caparre.set(r.payment_id, {
-            paymentId: r.payment_id, propertyId: r.property_id, giorno: g, importo, rimborsato, netto, metodo: r.method, tipo: r.type,
-            incassato: r.is_collected !== false, orderId: r.order_id, motivo: r.unresolved_reason ?? null, stato: Math.abs(netto) < 0.005 ? "RIMBORSATA" : "APERTA",
-        });
-    }
-    // 2b. …e quelle pagate entro `a` ma scalate in un documento emesso DOPO `a`: alla data erano ancora aperte
-    if (a < oggi) {
-        for (const { legame, doc } of await caparreNeiDocumenti(mcp, prop, spostaGiorno(a, 1), oggi, problemi, `emessi dopo il ${fmt(a)}`, avanzamento, op)) {
-            const g = dataOraRoma(legame.date)?.giorno;
-            if (!g || g > a)
-                continue;
-            const c = caparre.get(legame.payment_id);
-            if (c?.stato === "FISCALIZZATA")
-                continue; // già scalata nel periodo
-            if (c?.fiscalizzataDopo && c.fiscalizzataDopo <= doc.data)
-                continue;
-            const base = daLegame(legame, g);
-            caparre.set(legame.payment_id, { ...base, stato: Math.abs(base.netto) < 0.005 ? "RIMBORSATA" : "APERTA", fiscalizzataDopo: doc.data });
-        }
-    }
-    // 2c. caparre recenti che La Scatola non sa ancora collegare a un documento: stato incerto
-    avanzamento("Controllo le caparre non ancora collegate…");
+    d.aperte = (await conRiprova(() => tutte(mcp, "curated_payment_orders", [...prop, tipo, { field: "unresolved_reason", op: "eq", value: "no_fiscal_document" }, { field: "date", op: "lt", value: spostaGiorno(a, 2) }]), 3, op.attesa)).map(grezzaDaPagamento);
     try {
-        const incerte = await conRiprova(() => tutte(mcp, "curated_payment_orders", [...prop, tipo,
-            { field: "unresolved_reason", op: "in", value: ["fiscal_detail_pending", "fiscal_document_not_mirrored", "ambiguous"] },
-            { field: "date", op: "gte", value: spostaGiorno(a, -365) }, { field: "date", op: "lt", value: spostaGiorno(a, 2) }]), 3, op.attesa);
-        for (const r of incerte) {
-            const g = dataOraRoma(r.date)?.giorno;
-            if (!g || g > a || caparre.has(r.payment_id))
-                continue;
-            const importo = Number(r.amount) || 0, rimborsato = Number(r.refunded_amount) || 0;
-            caparre.set(r.payment_id, {
-                paymentId: r.payment_id, propertyId: r.property_id, giorno: g, importo, rimborsato, netto: Math.round((importo - rimborsato) * 100) / 100,
-                metodo: r.method, tipo: r.type, incassato: r.is_collected !== false, orderId: r.order_id, motivo: r.unresolved_reason ?? null, stato: "DA_VERIFICARE",
-            });
-        }
+        d.incerte = (await conRiprova(() => tutte(mcp, "curated_payment_orders", [...prop, tipo,
+            { field: "unresolved_reason", op: "in", value: MOTIVI_INCERTI },
+            { field: "date", op: "gte", value: spostaGiorno(a, -366) }, { field: "date", op: "lt", value: spostaGiorno(a, 2) }]), 3, op.attesa)).map(grezzaDaPagamento);
     }
     catch (e) {
         if (!ripetibile(e))
             throw e;
         problemi.push("La Scatola non ha restituito le caparre con documento in sospeso: eventuali caparre «da verificare» mancano.");
     }
-    // 3. n° prenotazione e intestatario per le caparre collegate a un documento
-    const senzaOrdine = [...caparre.values()].filter((c) => !c.orderId && (c.documento || c.fiscalizzataDopo)).map((c) => c.paymentId);
+    // 3. n° prenotazione e intestatario
+    const ordinePag = new Map();
+    const senzaOrdine = [...new Set(d.scalate.map((c) => c.paymentId))];
     if (senzaOrdine.length) {
         avanzamento(`Collego le prenotazioni (${senzaOrdine.length} caparre)…`);
-        const righe = await blocchiRobusti(mcp, "curated_payment_orders", "payment_id", senzaOrdine, new Set(), op);
-        for (const r of righe) {
-            const c = caparre.get(r.payment_id);
-            if (c && r.order_id)
-                c.orderId = r.order_id;
-        }
+        for (const r of await blocchiRobusti(mcp, "curated_payment_orders", "payment_id", senzaOrdine, new Set(), op))
+            if (r.order_id)
+                ordinePag.set(r.payment_id, r.order_id);
     }
-    const ordini = [...new Set([...caparre.values()].map((c) => c.orderId).filter((x) => !!x))];
+    const ordini = [...new Set([...ordinePag.values(), ...[...d.aperte, ...d.incerte].map((c) => c.orderId).filter((x) => !!x)])];
+    const numero = new Map(), nome = new Map();
     if (ordini.length) {
         avanzamento(`Recupero prenotazioni e ospiti (${ordini.length} ordini)…`);
         const ordSaltati = new Set();
-        const saldi = await blocchiRobusti(mcp, "curated_order_balances", "order_id", ordini, ordSaltati, op);
-        const contatti = await blocchiRobusti(mcp, "curated_reservation_contacts", "order_id", ordini, ordSaltati, op);
-        const numero = new Map(saldi.map((x) => [x.order_id, x.order_number]));
-        const nome = new Map();
-        for (const c of contatti) {
+        for (const x of await blocchiRobusti(mcp, "curated_order_balances", "order_id", ordini, ordSaltati, op))
+            numero.set(x.order_id, x.order_number);
+        for (const c of await blocchiRobusti(mcp, "curated_reservation_contacts", "order_id", ordini, ordSaltati, op)) {
             if (nome.has(c.order_id) && c.booking_status === "CANCELLED")
                 continue;
             const n = nomeDa(c);
             if (n)
                 nome.set(c.order_id, n);
         }
-        for (const c of caparre.values())
-            if (c.orderId) {
-                if (numero.has(c.orderId))
-                    c.numeroPrenotazione = numero.get(c.orderId);
-                if (nome.has(c.orderId))
-                    c.ospite = nome.get(c.orderId);
-            }
         if (ordSaltati.size)
             problemi.push(`Per ${ordSaltati.size === 1 ? "una prenotazione" : `${ordSaltati.size} prenotazioni`} La Scatola non ha restituito n° o intestatario: importi e stato non cambiano.`);
     }
-    const lista = [...caparre.values()].sort((x, y) => (x.documento?.data ?? x.giorno).localeCompare(y.documento?.data ?? y.giorno) || x.paymentId.localeCompare(y.paymentId));
-    return { da, a, propertyId, fonte: "scatola", statoAllaData: true, caparre: lista, letto: new Date().toLocaleString("it-IT", { timeZone: "Europe/Rome" }), problemi };
+    arricchisci(d, ordinePag, numero, nome);
+    return componiCaparre(d, propertyId, da, a, new Date().toLocaleString("it-IT", { timeZone: "Europe/Rome" }), problemi);
 }
 /** Fiscalizzate (defalcate) per giorno del documento e struttura, come la tabella mensile della contabilità. */
 export function defalcatePerGiorno(caparre) {

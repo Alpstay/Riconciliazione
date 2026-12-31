@@ -7,6 +7,7 @@ Pagina: `https://alpstay.github.io/Riconciliazione/` (dopo aver attivato GitHub 
 - **Incassi reali**: POS Hobex (CSV dal server SFTP, scaricati da soli ogni giorno), estratti conto e pagamenti Hogast (caricati a mano).
 - **Slope**: pagamenti degli ultimi 62 giorni e saldi aperti, da La Scatola, aggiornati due volte al giorno.
 - **Controllo pagamenti**: una riga per incasso o pagamento, con stato (OK solo se l'importo coincide al centesimo) e guida passo per passo su ogni anomalia.
+- **Caparre**: caparre fiscalizzate (defalcate) per giorno del documento e struttura, e caparre aperte a una data, con Excel. Su GitHub dal 1° del mese scorso (nel file `pagamenti.json`), su claude.ai qualsiasi periodo.
 - **Quadratura giornaliera**: POS contro carte su Slope, per giorno e struttura; la differenza deve essere 0,00 €.
 - **Accrediti Hobex**: lordo, disagio, commissione, IVA e netto per bonifico, verificati contro il file SUM, il contratto e l'estratto conto.
 - **Impostazioni**: terminali POS (TID), strutture e reparti, conti bancari, contratti Hogast, commissioni Hobex, regole, backup.

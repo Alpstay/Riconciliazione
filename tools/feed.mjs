@@ -4,6 +4,10 @@
 //   node tools/feed.mjs pagamenti <file o cartella…>   → pagamenti.json + stato-pagamenti.txt
 //   node tools/feed.mjs hobex <cartella CSV>           → hobex.json + stato-hobex.txt
 //   node tools/feed.mjs ordini <file o cartella…>      → righe ARGOMENTI per leggere numeri d'ordine e intestatari
+//   node tools/feed.mjs caparre-inizio                 → righe ARGOMENTI: documenti fiscali, caparre aperte e in sospeso
+//   node tools/feed.mjs caparre-documenti <cartella>   → righe ARGOMENTI: caparre contenute nei documenti letti
+//   node tools/feed.mjs caparre-ordini <cartella>      → righe ARGOMENTI: ordine delle caparre scalate
+//   (le risposte delle caparre vanno nella sottocartella caparre/ della cartella dei pagamenti)
 //   node tools/feed.mjs controlla <file.json>          → prova a decifrare e stampa i conteggi
 //
 // Password: variabile d'ambiente RICONCILIAZIONE_PASSWORD (mai nel repository, mai stampata).
@@ -17,6 +21,7 @@ import { fileURLToPath } from "node:url";
 const radice = fileURLToPath(new URL("..", import.meta.url));
 const { APP, aad, cifra, decifra } = await import(join(radice, "js/feed.js"));
 const { decodifica, leggiCsv, leggiHobex, dataOraRoma, spostaGiorno } = await import(join(radice, "js/parse.js"));
+const CAP = await import(join(radice, "js/caparre.js"));
 
 const GIORNI = 62;
 const oggiRoma = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Rome" }).format(new Date());
@@ -117,15 +122,108 @@ async function pagamenti(argomenti) {
     ...(periodo.has(s.order_id) ? { arrivo: periodo.get(s.order_id)[0], partenza: periodo.get(s.order_id)[1] } : {}),
   }));
 
+  // caparre (sottocartella caparre/): se mancano o sono incomplete il file esce senza, con un avviso
+  const ordinePag = new Map(pag.filter((r) => r.order_id).map((r) => [r.payment_id, r.order_id]));
+  const cap = leggiCaparre(argomenti, G, ordinePag, numero, nome);
+
   const ultimoSlope = freshness?.sources?.filter((s) => s.resource === "payment").map((s) => s.last_success_at).sort().at(-1) ?? new Date().toISOString();
   const file = {
     format: 1, app: APP, tipo: "pagamenti", generated_at: new Date().toISOString(), scatola_updated_at: ultimoSlope,
-    from: da, to: G, counts: { pagamenti: out.length, saldi: saldiOut.length },
-    enc: await cifra({ pagamenti: out, saldi: saldiOut }, pwd, aad("pagamenti")),
+    from: da, to: G, counts: { pagamenti: out.length, saldi: saldiOut.length, ...(cap.dati ? { caparre: cap.n } : {}) },
+    ...(cap.dati ? { caparre_from: cap.dati.docDa } : {}),
+    enc: await cifra({ pagamenti: out, saldi: saldiOut, ...(cap.dati ? { caparre: cap.dati } : {}) }, pwd, aad("pagamenti")),
   };
   writeFileSync(join(radice, "pagamenti.json"), JSON.stringify(file));
-  writeStato("pagamenti", `pubblicato · ${out.length} pagamenti, ${saldiOut.length} saldi aperti, dal ${da} al ${G}`);
-  console.log(`OK pagamenti.json: ${out.length} pagamenti, ${saldiOut.length} saldi aperti, ${nome.size} nomi (dal ${da} al ${G})`);
+  const capTesto = cap.dati ? `, ${cap.n} caparre (documenti dal ${cap.dati.docDa})` : `, caparre non incluse (${cap.motivo})`;
+  writeStato("pagamenti", `pubblicato · ${out.length} pagamenti, ${saldiOut.length} saldi aperti, dal ${da} al ${G}${capTesto}`);
+  if (!cap.dati) console.log(`ATTENZIONE caparre non incluse: ${cap.motivo}`);
+  console.log(`OK pagamenti.json: ${out.length} pagamenti, ${saldiOut.length} saldi aperti, ${nome.size} nomi (dal ${da} al ${G})${capTesto}`);
+}
+
+// ---------- caparre ----------
+const inizioMeseScorso = (G) => { const p = `${G.slice(0, 7)}-01`; return `${spostaGiorno(p, -1).slice(0, 7)}-01`; };
+const cartellaCaparre = (argomenti) => argomenti.map((a) => join(a, "caparre")).find((c) => existsSync(c) && statSync(c).isDirectory());
+const argomentiRiga = (o) => console.log(`ARGOMENTI ${JSON.stringify(o)}`);
+
+/** Prime letture delle caparre: documenti fiscali a settimane dal 1° del mese scorso, conteggio, caparre aperte e in sospeso. */
+function caparreInizio() {
+  const G = oggiRoma(), DC = inizioMeseScorso(G);
+  let n = 0;
+  for (let d = DC; d <= G; d = spostaGiorno(d, 7)) {
+    const f = spostaGiorno(d, 7);
+    argomentiRiga({ view: "curated_fiscal_documents", filters: [{ field: "issue_date", op: "gte", value: d }, { field: "issue_date", op: "lt", value: f }], limit: 500 }); n++;
+  }
+  argomentiRiga({ view: "curated_fiscal_documents", filters: [{ field: "issue_date", op: "gte", value: DC }, { field: "issue_date", op: "lte", value: G }], aggregates: [{ field: "total", op: "count" }] });
+  argomentiRiga({ view: "curated_payment_orders", filters: [{ field: "type", op: "in", value: CAP.TIPI_CAPARRA }, { field: "unresolved_reason", op: "eq", value: "no_fiscal_document" }], limit: 500 });
+  argomentiRiga({ view: "curated_payment_orders", filters: [{ field: "type", op: "in", value: CAP.TIPI_CAPARRA }, { field: "unresolved_reason", op: "eq", value: "no_fiscal_document" }], aggregates: [{ field: "amount", op: "count" }] });
+  argomentiRiga({ view: "curated_payment_orders", filters: [{ field: "type", op: "in", value: CAP.TIPI_CAPARRA }, { field: "unresolved_reason", op: "in", value: CAP.MOTIVI_INCERTI }, { field: "date", op: "gte", value: spostaGiorno(G, -366) }], limit: 500 });
+  console.log(`OK documenti dal ${DC}: ${n + 4} letture (segui next_cursor quando page.truncated è true)`);
+}
+
+/** Righe della cartella caparre, divise per vista. */
+function righeCaparre(dir) {
+  const docs = [], legami = [], pagamenti = [];
+  let contoDoc = null, contoAperte = null;
+  for (const f of elencaFile([dir], (x) => x.endsWith(".json"))) {
+    for (const r of righe(f).righe) {
+      if ("count_total" in r) contoDoc = Number(r.count_total);
+      else if ("count_amount" in r) contoAperte = Number(r.count_amount);
+      else if ("issue_date" in r && "document_type" in r) docs.push(r);
+      else if ("fiscal_document_id" in r && "payment_id" in r) legami.push(r);
+      else if ("payment_id" in r) pagamenti.push(r);
+    }
+  }
+  return { docs, legami, pagamenti, contoDoc, contoAperte };
+}
+
+function caparreDocumenti([dir]) {
+  const { docs } = righeCaparre(dir);
+  const ids = [...new Set(docs.filter((d) => CAP.documentoValido(d)).map((d) => d.fiscal_document_id))];
+  for (let i = 0; i < ids.length; i += 50) argomentiRiga({ view: "curated_fiscal_document_payments", filters: [{ field: "type", op: "in", value: CAP.TIPI_CAPARRA }, { field: "fiscal_document_id", op: "in", value: ids.slice(i, i + 50) }], limit: 500 });
+  console.log(`OK ${ids.length} documenti validi, ${Math.ceil(ids.length / 50)} letture`);
+}
+
+function caparreOrdini([dir]) {
+  const { legami } = righeCaparre(dir);
+  const ids = [...new Set(legami.map((l) => l.payment_id))];
+  for (let i = 0; i < ids.length; i += 50) argomentiRiga({ view: "curated_payment_orders", filters: [{ field: "payment_id", op: "in", value: ids.slice(i, i + 50) }], limit: 500 });
+  console.log(`OK ${ids.length} caparre scalate, ${Math.ceil(ids.length / 50)} letture`);
+}
+
+/** Dati delle caparre per pagamenti.json, oppure il motivo per cui non si includono. Non stampa dati. */
+function leggiCaparre(argomenti, G, ordinePagBase, numero, nome) {
+  const dir = cartellaCaparre(argomenti);
+  if (!dir) return { dati: null, motivo: "cartella caparre/ assente" };
+  const DC = inizioMeseScorso(G);
+  const { docs, legami, pagamenti, contoDoc, contoAperte } = righeCaparre(dir);
+  const docUnici = new Map(docs.map((d) => [d.fiscal_document_id, d]));
+  const inPeriodo = [...docUnici.values()].filter((d) => String(d.issue_date).slice(0, 10) >= DC && String(d.issue_date).slice(0, 10) <= G).length;
+  if (contoDoc === null) return { dati: null, motivo: "manca il conteggio dei documenti fiscali" };
+  if (inPeriodo !== contoDoc) return { dati: null, motivo: `documenti fiscali incompleti: letti ${inPeriodo} su ${contoDoc}` };
+  const aperteRighe = new Map(pagamenti.filter((r) => r.unresolved_reason === "no_fiscal_document" && CAP.TIPI_CAPARRA.includes(r.type)).map((r) => [r.payment_id, r]));
+  if (contoAperte === null) return { dati: null, motivo: "manca il conteggio delle caparre aperte" };
+  if (aperteRighe.size !== contoAperte) return { dati: null, motivo: `caparre aperte incomplete: lette ${aperteRighe.size} su ${contoAperte}` };
+  const validi = new Map();
+  for (const d of docUnici.values()) { const v = CAP.documentoValido(d); if (v) validi.set(v.id, v); }
+  const docConLegami = new Set(legami.map((l) => l.fiscal_document_id));
+  const visti = new Set();
+  const scalate = [];
+  for (const l of legami) {
+    const v = validi.get(l.fiscal_document_id);
+    const k = `${l.payment_id}|${l.fiscal_document_id}`;
+    if (!v || visti.has(k) || !CAP.TIPI_CAPARRA.includes(l.type)) continue;
+    visti.add(k); scalate.push(CAP.grezzaDaLegame(l, v));
+  }
+  const incerte = [...new Map(pagamenti.filter((r) => CAP.MOTIVI_INCERTI.includes(r.unresolved_reason) && CAP.TIPI_CAPARRA.includes(r.type)).map((r) => [r.payment_id, r])).values()].map(CAP.grezzaDaPagamento);
+  const ordinePag = new Map(ordinePagBase);
+  for (const r of pagamenti) if (r.order_id) ordinePag.set(r.payment_id, r.order_id);
+  const dati = { docDa: DC, docA: G, scalate, aperte: [...aperteRighe.values()].map(CAP.grezzaDaPagamento), incerte };
+  CAP.arricchisci(dati, ordinePag, numero, nome);
+  // gli ID si copiano identici: ricontrollo
+  const ricevuti = new Set([...legami, ...pagamenti].map((r) => `${r.payment_id}|${r.property_id}`));
+  for (const c of [...dati.scalate, ...dati.aperte, ...dati.incerte]) if (!ricevuti.has(`${c.paymentId}|${c.propertyId}`)) fail("ATTENZIONE: un ID delle caparre non coincide con La Scatola");
+  const senza = [...validi.keys()].length - docConLegami.size;
+  return { dati, n: new Set(scalate.map((c) => c.paymentId)).size + dati.aperte.length + dati.incerte.length, motivo: "", senza };
 }
 
 async function hobex(argomenti) {
@@ -163,6 +261,8 @@ function ordini(argomenti) {
   for (const f of files) for (const r of righe(f).righe) {
     if (("payment_id" in r || "open_balance" in r) && r.order_id) ids.add(r.order_id);
   }
+  const cap = cartellaCaparre(argomenti);
+  if (cap) for (const r of righeCaparre(cap).pagamenti) if (r.order_id) ids.add(r.order_id);
   const l = [...ids];
   for (let i = 0; i < l.length; i += 50) {
     const blocco = l.slice(i, i + 50);
@@ -176,7 +276,7 @@ function ordini(argomenti) {
 async function controlla([f]) {
   const j = JSON.parse(readFileSync(f, "utf8"));
   const c = await decifra(j.enc, password(), aad(j.tipo));
-  const n = c.pagamenti ? `${c.pagamenti.length} pagamenti, ${c.saldi.length} saldi` : c.files ? `${c.files.length} file` : c.impostazioni ? `${c.impostazioni.terminali.length} terminali` : "?";
+  const n = c.pagamenti ? `${c.pagamenti.length} pagamenti, ${c.saldi.length} saldi${c.caparre ? `, caparre: ${c.caparre.scalate.length} scalate, ${c.caparre.aperte.length} aperte (documenti dal ${c.caparre.docDa})` : ", senza caparre"}` : c.files ? `${c.files.length} file` : c.impostazioni ? `${c.impostazioni.terminali.length} terminali` : "?";
   console.log(`OK ${basename(f)} (${j.tipo}, ${j.generated_at}): ${n}`);
 }
 
@@ -184,5 +284,8 @@ const [cmd, ...resto] = process.argv.slice(2);
 if (cmd === "pagamenti") await pagamenti(resto);
 else if (cmd === "hobex") await hobex(resto);
 else if (cmd === "ordini") ordini(resto);
+else if (cmd === "caparre-inizio") caparreInizio();
+else if (cmd === "caparre-documenti") caparreDocumenti(resto);
+else if (cmd === "caparre-ordini") caparreOrdini(resto);
 else if (cmd === "controlla") await controlla(resto);
 else { console.error("Uso: node tools/feed.mjs pagamenti|hobex|controlla …"); process.exit(2); }

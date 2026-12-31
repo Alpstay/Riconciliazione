@@ -4,6 +4,7 @@
 // Usato sia dalla pagina sia dagli strumenti Node in tools/ (stessa implementazione = stesso formato).
 
 import type { Impostazioni, PagamentoSlope } from "./types.js";
+import type { DatiCaparre } from "./caparre.js";
 
 export const APP = "Riconciliazione";
 export const ITERAZIONI = 600_000;
@@ -25,9 +26,12 @@ export interface FeedPagamenti extends Base {
   scatola_updated_at: string;
   from: string;
   to: string;
-  counts: { pagamenti: number; saldi: number };
+  counts: { pagamenti: number; saldi: number; caparre?: number };
+  /** Primo giorno dei documenti fiscali delle caparre contenuti nel file. */
+  caparre_from?: string;
 }
-export interface ContenutoPagamenti { pagamenti: PagamentoSlope[]; saldi: SaldoFeed[] }
+/** caparre: documenti fiscali dal 1° del mese scorso e caparre aperte (assente nei file più vecchi). */
+export interface ContenutoPagamenti { pagamenti: PagamentoSlope[]; saldi: SaldoFeed[]; caparre?: DatiCaparre }
 
 export interface FeedHobex extends Base { tipo: "hobex"; files: number; from: string; to: string }
 export interface ContenutoHobex { files: { nome: string; testo: string }[] }

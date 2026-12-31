@@ -146,7 +146,7 @@ export function creaExcelCaparre(e, nomeStruttura) {
     foglioA(apTutte.filter((c) => c.giorno >= annoPrima), `Aperte al ${fmtG(e.a).replace(/\//g, "-")}`);
     const vecchie = apTutte.filter((c) => c.giorno < annoPrima);
     if (vecchie.length)
-        foglioA(vecchie, "Aperte oltre un anno");
+        foglioA(vecchie, "Presunte fiscalizzate");
     const dv = e.caparre.filter((c) => c.stato === "DA_VERIFICARE");
     if (dv.length)
         foglioA(dv, "Da verificare");
@@ -154,12 +154,12 @@ export function creaExcelCaparre(e, nomeStruttura) {
     if (ri.length)
         foglioA(ri, "Rimborsate");
     // 4. riepilogo
-    const r = [["Struttura", "Fiscalizzate nel periodo (n)", "Fiscalizzate (€)", `Aperte al ${fmtG(e.a)} (n)`, "Aperte (€)", "di cui oltre un anno (€)"]];
+    const r = [["Struttura", "Fiscalizzate nel periodo (n)", "Fiscalizzate (€)", `Aperte al ${fmtG(e.a)} (n)`, "Aperte (€)", "Escluse, pagate da oltre un anno (€)"]];
     for (const p of case_) {
-        const f = fi.filter((c) => c.propertyId === p), a = apTutte.filter((c) => c.propertyId === p);
-        r.push([nomeStruttura(p), f.length, somma(f), a.length, somma(a), somma(a.filter((c) => c.giorno < annoPrima))]);
+        const f = fi.filter((c) => c.propertyId === p), a = apTutte.filter((c) => c.propertyId === p && c.giorno >= annoPrima);
+        r.push([nomeStruttura(p), f.length, somma(f), a.length, somma(a), somma(apTutte.filter((c) => c.propertyId === p && c.giorno < annoPrima))]);
     }
-    r.push([], [`Fiscalizzate = caparre scalate in ricevute e fatture emesse dal ${fmtG(e.da)} al ${fmtG(e.a)}, per data del documento. Aperte = caparre incassate fino al ${fmtG(e.a)} senza documento emesso entro quella data. Letto da La Scatola il ${e.letto}.`]);
+    r.push([], [`Fiscalizzate = caparre scalate in ricevute e fatture emesse dal ${fmtG(e.da)} al ${fmtG(e.a)}, per data del documento. Aperte = caparre incassate fino al ${fmtG(e.a)} (nell'ultimo anno) senza documento emesso entro quella data. Le caparre pagate da oltre un anno sono escluse e presunte fiscalizzate (fiscalizzazione sempre al 100%; La Scatola conserva circa 13 mesi di documenti). Letto da La Scatola il ${e.letto}.`]);
     for (const pr of e.problemi ?? [])
         r.push([`ATTENZIONE: ${pr}`]);
     XLSX.utils.book_append_sheet(wb, foglio(r, [24, 24, 16, 20, 14, 22]), "Riepilogo");
